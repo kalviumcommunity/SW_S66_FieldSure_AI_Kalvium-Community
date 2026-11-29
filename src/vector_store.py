@@ -158,6 +158,36 @@ class ChromaVectorStore:
             "vector_dimension": len(embedding),
         }
 
+    def delete_where(self, where: dict[str, Any]) -> None:
+        """Delete every record whose metadata matches ``where`` (e.g. one document)."""
+        try:
+            self.collection.delete(where=where)
+        except Exception as err:
+            raise VectorStoreError(f"Could not delete records from ChromaDB: {err}") from err
+
+    def all_records(self) -> list[dict[str, Any]]:
+        """Return every stored record (ID, text, original metadata) without vectors."""
+        try:
+            result = self.collection.get(include=["documents", "metadatas"])
+        except Exception as err:
+            raise VectorStoreError(f"Could not read ChromaDB records: {err}") from err
+
+        records: list[dict[str, Any]] = []
+        for record_id, document, stored in zip(
+            result.get("ids", []),
+            result.get("documents", []),
+            result.get("metadatas", []),
+            strict=True,
+        ):
+            try:
+                metadata = json.loads((stored or {})["metadata_json"])
+            except (KeyError, TypeError, json.JSONDecodeError) as err:
+                raise VectorStoreError(
+                    f"Record '{record_id}' has invalid stored source metadata."
+                ) from err
+            records.append({"chunk_id": record_id, "text": document or "", "metadata": metadata})
+        return records
+
     def count(self) -> int:
         """Return the number of records in the collection."""
         try:

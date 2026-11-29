@@ -37,6 +37,7 @@
   - Module #45 (Document Upload & Indexing Endpoint: `src/document_upload.py`, `src/backend_api.py`, `tests/test_document_upload.py`, `outputs/document_upload_sample.json`, `outputs/document_upload_sample.md`).
   - Module #46 (Chat Interface & Query UI: `frontend/`, `src/query_ui_demo.py`, `tests/test_query_ui.py`).
   - Module #47 (Streaming Responses & Citation Display: `src/backend_api.py`, `src/streaming_demo.py`, `frontend/`, `tests/test_streaming.py`, `outputs/streaming_interaction_sample.json`, `outputs/streaming_interaction_sample.md`).
+  - Viva readiness (persistent knowledge base `src/knowledge_base.py`, production entry point `src/server.py`, answer synthesis `src/answer_synthesis.py`, embeddings `src/embedding_backend.py`, PDF structure `src/text_structure.py`, demo assets `demo-documents/` + `DEMO_GUIDE.md`, redesigned frontend).
 - **In-Progress Modules**: Module #2 (GitHub Repository & Team Workflow Setup: Git initialized, docs established, scaffolding complete).
 
 ---
@@ -94,6 +95,14 @@
     - Objective scoring: replaces subjective "vibes" with deterministic scoring (`judge_expected_points`, `judge_grounding`, `check_citations`).
     - Grounding contract: safe refusals on missing or insufficient context are 100% grounded (score 1.0) because no unsupported factual claims are made.
     - Automated failure root-cause taxonomy: automatically categorizes failures into `weak_retrieval`, `missing_metadata`, `bad_citations`, `unsupported_claims`, and `poor_prompt_instructions`, generating targeted remediation advice.
+14. **Runtime Knowledge Base & Serving (viva readiness)**:
+    - Production entry point is `src.server:app` (`create_app(knowledge_base=KnowledgeBase.from_env())`); `src.backend_api:app` remains the legacy in-memory pipeline used by concept demos and tests.
+    - Storage: `data/knowledge_base/` (originals per `doc_id`, `manifest.json`, `chroma/`). `doc_id` = first 16 hex chars of the content SHA-256 (identical re-upload -> `duplicate`; same filename, new content -> `updated`).
+    - Embeddings: local all-MiniLM-L6-v2 (384-d, ONNX via ChromaDB, cached in `data/models/`), fallback to stemmed hashed vectors (`EMBEDDING_BACKEND=hash`). One Chroma collection per backend; missing collections are rebuilt from stored originals on start-up.
+    - Retrieval: hybrid score = 0.65 x cosine + 0.35 x IDF-weighted keyword coverage. Chunking 300 tokens / 40 overlap (MiniLM truncates at 256 word pieces).
+    - Guardrails: refuse below 0.42; cite only chunks >= 80% of best; refuse questions naming terms absent from all documents (unless best score >= 0.7); empty KB refusal.
+    - Answers: extractive by default (verbatim sentences/list items with [n] citations and highlight spans); `ANSWER_MODE=llm` uses `prompts/system_prompt_grounded_rag.txt` and falls back to extractive on any LLM error.
+    - Thresholds were calibrated on the five demo documents (about 40 questions); re-tune `RETRIEVAL_MIN_SCORE` for other corpora.
 
 ---
 
@@ -200,6 +209,14 @@
 - `src.backend_api.stream_query(request)`: Standalone functional streaming handler returning Server-Sent Events `StreamingResponse`.
 - `frontend.src.lib.api.streamAnswer(question, callbacks, ...)`: Client-side SSE stream consumer with partial line buffering, abort controller support, and error recovery.
 - `src.streaming_demo.run_streaming_demo(output_json, output_md)`: Test runner generating JSON and Markdown interaction evidence for progressive answer streaming and citation inspection.
+- `src.knowledge_base.KnowledgeBase` (`from_env`, `initialize`, `add_document`, `remove_document`, `list_documents`, `search`, `stats`, `knows_word`) and CLI `python -m src.knowledge_base ingest|list|search|ask|warmup|reset`.
+- `src.knowledge_base.extract_document(path)` / `build_chunks(...)`: PDF/MD/TXT extraction with structure + page provenance, section-aware chunking.
+- `src.answer_synthesis.answer_question(kb, question, mode=None)`: end-to-end guarded answer returning the `/query` contract; also `select_evidence`, `extractive_answer`, `llm_answer`, `unknown_named_terms`.
+- `src.embedding_backend.create_embedder(backend)`: `MiniLMEmbedder` / `HashingEmbedder`.
+- `src.text_structure.restore_structure`, `remove_page_furniture`, `assign_pages`: PDF text structure recovery.
+- `src.lexical.content_terms`, `stem`, `coverage`: shared stop-word filtering and light stemming.
+- `src.document_upload.token_chunks_with_sections(text, chunk_size, overlap)`: structural token chunking that keeps section headings.
+- `frontend/src/components/AnswerText` (citation chips), `PassageText` (highlighted quoted spans), `DocumentLibrary`, `Sidebar`, `EmptyState`.
 
 ---
 

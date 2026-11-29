@@ -49,4 +49,46 @@
 [2026-10-23 15:36:57] [INFO] Sending chat completion request with 2 messages...
 [2026-10-23 15:36:57] [INFO]   [Message 1 - SYSTEM]: You are FieldSure AI, an expert assistant for community health workers. Provide accurate, practical, and grounded public health guidance. Always state that guidance is for triage and reference, not diagnostic decisions.
 [2026-10-23 15:36:57] [INFO]   [Message 2 - USER]: What are the early warning signs of dehydration in pediatric diarrhea cases, and what immediate field actions are recommended before referral to a health center?
-[2026-10-23 15:36:57] [ERROR] Authentication Failure: Authentication failed (HTTP 401): Invalid or expired API key. Please verify 'API_KEY' in your .env file. Provider message: Invalid API key
+[2026-10-23 15:36:57] [ERROR] Authentication Failure: Authentication failed (HTTP 401): Invalid or expired API key. Please verify 'API_KEY' in your .env file. Provider message: Invalid API key[2026-11-29 13:43:25] [INFO] Initializing FieldSure AI LLM client...
+[2026-11-29 13:43:25] [INFO] Configuration loaded: Base URL=https://generativelanguage.googleapis.com/v1beta/openai | Model=gemini-1.5-flash | Key=AQ....35qQ
+[2026-11-29 13:43:25] [INFO] Sending chat completion request with 2 messages...
+[2026-11-29 13:43:25] [INFO]   [Message 1 - SYSTEM]: You are FieldSure AI, an expert assistant for community health workers. Provide accurate, practical, and grounded public health guidance. Always state that guidance is for triage and reference, not diagnostic decisions.
+[2026-11-29 13:43:25] [INFO]   [Message 2 - USER]: What are the early warning signs of dehydration in pediatric diarrhea cases, and what immediate field actions are recommended before referral to a health center?
+[2026-11-29 13:43:25] [ERROR] LLM API Error: Endpoint or model not found (HTTP 404): Check API_BASE_URL ('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions') and CHAT_MODEL ('gemini-1.5-flash'). Provider message: [{
+  "error": {
+    "code": 404,
+    "message": "models/gemini-1.5-flash is not found for API version v1main, or is not supported for generateContent. Call ModelService.ListModels to see the list of available models and their supported methods.",
+    "status": "NOT_FOUND"
+  }
+}
+]
+[2026-11-29 13:43:25] [INFO] Initializing FieldSure AI LLM client...
+[2026-11-29 13:43:25] [INFO] Configuration loaded: Base URL=https://generativelanguage.googleapis.com/v1beta/openai | Model=gemini-1.5-flash | Key=sk-...-000
+[2026-11-29 13:43:25] [INFO] Sending chat completion request with 2 messages...
+[2026-11-29 13:43:25] [INFO]   [Message 1 - SYSTEM]: You are FieldSure AI, an expert assistant for community health workers. Provide accurate, practical, and grounded public health guidance. Always state that guidance is for triage and reference, not diagnostic decisions.
+[2026-11-29 13:43:25] [INFO]   [Message 2 - USER]: What are the early warning signs of dehydration in pediatric diarrhea cases, and what immediate field actions are recommended before referral to a health center?
+[2026-11-29 13:43:25] [ERROR] Authentication Failure: Authentication failed (HTTP 401): Invalid or expired API key. Please verify 'API_KEY' in your .env file. Provider message: Invalid API key
+[2026-11-29 14:01:14] [INFO] Initializing FieldSure AI LLM client...
+[2026-11-29 14:01:14] [ERROR] Configuration Error: API_KEY is not configured or still set to the placeholder. Please configure 'API_KEY' in your .env file (copy from .env.example) with a valid OpenAI-compatible API key.
+[2026-11-29 14:01:14] [INFO] Initializing FieldSure AI LLM client...
+[2026-11-29 14:01:14] [INFO] Configuration loaded: Base URL=https://api.openai.com/v1 | Model=gpt-4o-mini | Key=sk-...-000
+[2026-11-29 14:01:14] [INFO] Sending chat completion request with 2 messages...
+[2026-11-29 14:01:14] [INFO]   [Message 1 - SYSTEM]: You are FieldSure AI, an expert assistant for community health workers. Provide accurate, practical, and grounded public health guidance. Always state that guidance is for triage and reference, not diagnostic decisions.
+[2026-11-29 14:01:14] [INFO]   [Message 2 - USER]: What are the early warning signs of dehydration in pediatric diarrhea cases, and what immediate field actions are recommended before referral to a health center?
+[2026-11-29 14:01:14] [ERROR] Authentication Failure: Authentication failed (HTTP 401): Invalid or expired API key. Please verify 'API_KEY' in your .env file. Provider message: Invalid API key
+[2026-11-29 14:30:10] [INFO] Initializing FieldSure AI LLM client...
+[2026-11-29 14:30:10] [ERROR] Configuration Error: API_KEY is not configured or still set to the placeholder. Please configure 'API_KEY' in your .env file (copy from .env.example) with a valid OpenAI-compatible API key.
+[2026-11-29 14:30:10] [INFO] Initializing FieldSure AI LLM client...
+[2026-11-29 14:30:10] [INFO] Configuration loaded: Base URL=https://api.openai.com/v1 | Model=gpt-4o-mini | Key=sk-...-000
+[2026-11-29 14:30:10] [INFO] Sending chat completion request with 2 messages...
+[2026-11-29 14:30:10] [INFO]   [Message 1 - SYSTEM]: You are FieldSure AI, an expert assistant for community health workers. Provide accurate, practical, and grounded public health guidance. Always state that guidance is for triage and reference, not diagnostic decisions.
+[2026-11-29 14:30:10] [INFO]   [Message 2 - USER]: What are the early warning signs of dehydration in pediatric diarrhea cases, and what immediate field actions are recommended before referral to a health center?
+[2026-11-29 14:30:10] [ERROR] Authentication Failure: Authentication failed (HTTP 401): Invalid or expired API key. Please verify 'API_KEY' in your .env file. Provider message: Invalid API key
+[2026-11-29 14:33:49] [INFO] Initializing FieldSure AI LLM client...
+[2026-11-29 14:33:49] [ERROR] Configuration Error: API_KEY is not configured or still set to the placeholder. Please configure 'API_KEY' in your .env file (copy from .env.example) with a valid OpenAI-compatible API key.
+[2026-11-29 14:33:49] [INFO] Initializing FieldSure AI LLM client...
+[2026-11-29 14:33:49] [INFO] Configuration loaded: Base URL=https://api.openai.com/v1 | Model=gpt-4o-mini | Key=sk-...-000
+[2026-11-29 14:33:49] [INFO] Sending chat completion request with 2 messages...
+[2026-11-29 14:33:49] [INFO]   [Message 1 - SYSTEM]: You are FieldSure AI, an expert assistant for community health workers. Provide accurate, practical, and grounded public health guidance. Always state that guidance is for triage and reference, not diagnostic decisions.
+[2026-11-29 14:33:49] [INFO]   [Message 2 - USER]: What are the early warning signs of dehydration in pediatric diarrhea cases, and what immediate field actions are recommended before referral to a health center?
+[2026-11-29 14:33:49] [ERROR] Authentication Failure: Authentication failed (HTTP 401): Invalid or expired API key. Please verify 'API_KEY' in your .env file. Provider message: Invalid API key

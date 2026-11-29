@@ -40,7 +40,11 @@ from src.token_cost_estimator import count_tokens
 logger = logging.getLogger("fieldsure.document_upload")
 
 # Directory and File Configuration
-UPLOAD_DIR: Path = Path("uploads")
+# Anchored to the repository root (not the process CWD) so uploads land in the
+# same place no matter where uvicorn is launched from. Override with UPLOAD_DIR.
+UPLOAD_DIR: Path = Path(os.getenv("UPLOAD_DIR") or (REPO_ROOT / "uploads"))
+if not UPLOAD_DIR.is_absolute():
+    UPLOAD_DIR = REPO_ROOT / UPLOAD_DIR
 SUPPORTED_EXTENSIONS: set[str] = {".txt", ".md", ".pdf"}
 MAX_UPLOAD_SIZE: int = 25 * 1024 * 1024  # 25 MB default limit
 
@@ -76,9 +80,16 @@ class UploadSummary(BaseModel):
 class UploadResponse(BaseModel):
     """Structured response payload returned by POST /documents."""
 
-    status: str = Field(default="indexed", description="Ingestion status ('indexed').")
+    status: str = Field(
+        default="indexed",
+        description="Ingestion status: 'indexed', 'updated' (replaced an older version) or 'duplicate' (skipped).",
+    )
     filename: str = Field(..., description="Original name of the uploaded document file.")
     summary: UploadSummary = Field(..., description="Structured breakdown of chunks and indexing.")
+    message: Optional[str] = Field(default=None, description="Human-readable outcome for the UI.")
+    document: Optional[Dict[str, Any]] = Field(
+        default=None, description="Knowledge-base registry record for the document (server mode only)."
+    )
 
     def __getitem__(self, item: str) -> Any:
         if hasattr(self, item):
@@ -274,29 +285,62 @@ def token_chunks(
     if not text or not text.strip():
         return []
 
-    try:
-        from src.ingestion.chunker import split_token_structural
-        chunks = split_token_structural(text, max_tokens=chunk_size, overlap_tokens=overlap)
-        chunk_texts = [c.text for c in chunks if c.text.strip()]
-        if chunk_texts:
-            return chunk_texts
-    except Exception:
-        pass
+    return [chunk_text for chunk_text, _ in token_chunks_with_sections(text, chunk_size, overlap)]
 
-    # Simple paragraph chunking fallback if structural splitter is unavailable
-    paragraphs = [p.strip() for p in text.split("\n\n") if p.strip()]
-    return paragraphs if paragraphs else [text.strip()]
+
+def token_chunks_with_sections(
+    text: str,
+    chunk_size: int = 500,
+    overlap: int = 50,
+) -> List[tuple[str, Optional[str]]]:
+    """Split text into token-budgeted chunks and keep each chunk's section heading.
+
+    Uses the structural token splitter from the ingestion package, which never
+    lets a chunk cross a section heading. The splitter returns
+    ``(chunk_text, section_heading)`` tuples; the heading is ``None`` for text
+    that appears before the first heading.
+
+    Args:
+        text: Cleaned document text.
+        chunk_size: Target token budget per chunk.
+        overlap: Token overlap carried between adjacent chunks of one section.
+
+    Returns:
+        List of ``(chunk_text, section_heading)`` tuples with non-empty text.
+    """
+    if not text or not text.strip():
+        return []
+
+    from src.ingestion.chunker import split_token_structural
+
+    try:
+        pairs = split_token_structural(
+            text,
+            target_tokens=chunk_size,
+            overlap_tokens=overlap,
+        )
+    except ValueError as err:
+        # Invalid budget parameters are a caller bug; surface it clearly.
+        raise ValueError(f"Chunking failed: {err}") from err
+
+    chunks = [(chunk.strip(), heading) for chunk, heading in pairs if chunk.strip()]
+    if chunks:
+        return chunks
+    return [(text.strip(), None)]
 
 
 def tag_chunks(
     source: Union[str, Path],
     chunks: List[str],
+    sections: Optional[Sequence[Optional[str]]] = None,
 ) -> List[Dict[str, Any]]:
     """Tag each chunk with immutable provenance and citation metadata.
 
     Args:
         source: Source document file path or identifier.
         chunks: List of chunk text strings.
+        sections: Optional section heading per chunk (same order as ``chunks``).
+            When a heading is unknown the chunk is labelled by its position.
 
     Returns:
         List of chunk dictionaries with 'chunk_id', 'text', and 'metadata'.
@@ -308,6 +352,7 @@ def tag_chunks(
     tagged_chunks: List[Dict[str, Any]] = []
 
     for index, chunk_text in enumerate(chunks):
+        heading = sections[index] if sections and index < len(sections) else None
         content_hash = hashlib.sha256(
             f"{source_name}:{index}:{chunk_text[:40]}".encode("utf-8")
         ).hexdigest()[:10]
@@ -328,7 +373,8 @@ def tag_chunks(
                 "chunk_index": index,
                 "token_count": tokens,
                 "document_title": doc_title,
-                "section": f"Section {index + 1}",
+                "section": heading or f"Part {index + 1}",
+                "section_heading": heading,
                 "uploaded_at": datetime.now(timezone.utc).isoformat(),
             },
         })
@@ -431,8 +477,12 @@ def process_uploaded_document(
     """
     raw_text = load_text(path)
     cleaned = clean(raw_text)
-    chunks = token_chunks(cleaned)
-    tagged_chunks = tag_chunks(source=str(path), chunks=chunks)
+    pairs = token_chunks_with_sections(cleaned)
+    tagged_chunks = tag_chunks(
+        source=str(path),
+        chunks=[text for text, _ in pairs],
+        sections=[heading for _, heading in pairs],
+    )
     embedded_chunks = embed_chunks(tagged_chunks)
     indexed = index_chunks(embedded_chunks, store=store)
 

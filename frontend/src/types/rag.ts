@@ -1,8 +1,8 @@
 /**
- * FieldSure AI — RAG Frontend Types
+ * FieldSure AI — RAG frontend types.
  *
- * Defines TypeScript contracts for backend API interactions,
- * query requests, grounded responses, citations, and document uploads.
+ * Mirrors the FastAPI contract served by `src.server:app` (knowledge-base mode).
+ * Optional fields keep the client compatible with the legacy API.
  */
 
 export interface SourceCitation {
@@ -12,8 +12,33 @@ export interface SourceCitation {
   id?: string;
   label?: string;
   document?: string;
+  title?: string;
+  filename?: string;
+  doc_id?: string;
   section?: string | null;
+  page_start?: number | null;
+  page_end?: number | null;
+  semantic_score?: number | null;
+  keyword_score?: number | null;
   text?: string;
+  highlights?: string[];
+}
+
+export interface QueryMetadata {
+  top_score?: number | null;
+  threshold?: number | null;
+  chunks_used?: number | null;
+  is_refused?: boolean | null;
+  refusal_reason?: string | null;
+  unknown_terms?: string[];
+  total_sources?: number | null;
+  generator?: string;
+  mode?: string;
+  note?: string;
+  notice?: string;
+  embedding_backend?: string;
+  retrieval_ms?: number;
+  generation_ms?: number;
 }
 
 export interface StreamCitationsEvent {
@@ -43,14 +68,6 @@ export type StreamEvent =
   | StreamDoneEvent
   | StreamErrorEvent;
 
-export interface QueryMetadata {
-  top_score?: number | null;
-  chunks_used?: number | null;
-  is_refused?: boolean | null;
-  total_sources?: number | null;
-  latency_ms?: number;
-}
-
 export interface QueryResponse {
   answer: string;
   sources: SourceCitation[];
@@ -58,34 +75,61 @@ export interface QueryResponse {
   metadata?: QueryMetadata | null;
 }
 
-export interface QueryRequest {
-  question: string;
-}
-
-export interface UploadSummary {
-  document: string;
+export interface KnowledgeBaseStats {
+  ready: boolean;
+  documents: number;
   chunks: number;
-  indexed: number;
-}
-
-export interface UploadResponse {
-  status: string;
-  filename: string;
-  summary: UploadSummary;
+  embedding_backend: string;
+  embedding_description?: string | null;
+  semantic_search?: boolean | null;
+  error?: string | null;
 }
 
 export interface HealthStatus {
   status: string;
   service: string;
   version: string;
+  knowledge_base?: KnowledgeBaseStats | null;
+  answer_mode?: string | null;
   latency_ms?: number;
 }
 
-export interface ChatInteraction {
+export interface DocumentRecord {
+  doc_id: string;
+  filename: string;
+  title: string;
+  file_type: string;
+  size_bytes: number;
+  pages: number | null;
+  chunks: number;
+  content_hash: string;
+  uploaded_at: string;
+  stored_path: string;
+}
+
+export interface DocumentListResponse {
+  documents: DocumentRecord[];
+  knowledge_base: KnowledgeBaseStats;
+}
+
+export interface UploadResponse {
+  status: "indexed" | "updated" | "duplicate" | string;
+  filename: string;
+  summary: { document: string; chunks: number; indexed: number };
+  message?: string;
+  document?: DocumentRecord;
+}
+
+/** One question and its (possibly still streaming) answer in the conversation. */
+export type TurnState = "pending" | "streaming" | "answered" | "refused" | "error" | "stopped";
+
+export interface ConversationTurn {
   id: string;
   question: string;
-  timestamp: string;
-  response?: QueryResponse;
+  askedAt: Date;
+  answer: string;
+  sources: SourceCitation[];
+  metadata: QueryMetadata;
+  state: TurnState;
   error?: string;
-  loading?: boolean;
 }

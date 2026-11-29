@@ -1,410 +1,321 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, useRef } from "react";
-import { Header } from "../components/Header";
-import { QueryInput } from "../components/QueryInput";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AnswerCard } from "../components/AnswerCard";
-import { DocumentUploadWidget } from "../components/DocumentUploadWidget";
+import { UploadItem } from "../components/DocumentUploadWidget";
+import { EmptyState } from "../components/EmptyState";
+import { Header } from "../components/Header";
+import { QueryInput, QueryInputHandle } from "../components/QueryInput";
 import { SettingsModal } from "../components/SettingsModal";
-import { askQuestion, checkHealth, getApiBaseUrl, streamAnswer } from "../lib/api";
-import { HealthStatus, QueryResponse } from "../types/rag";
+import { Sidebar } from "../components/Sidebar";
+import {
+  MAX_UPLOAD_MB,
+  SUPPORTED_EXTENSIONS,
+  checkHealth,
+  deleteDocument,
+  listDocuments,
+  streamAnswer,
+  uploadDocument,
+} from "../lib/api";
+import { ConversationTurn, DocumentRecord, HealthStatus } from "../types/rag";
+
+const FAST_POLL_MS = 3000;
+const SLOW_POLL_MS = 20000;
+
+function newId(): string {
+  return typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+function extensionOf(name: string): string {
+  const dot = name.lastIndexOf(".");
+  return dot === -1 ? "" : name.slice(dot).toLowerCase();
+}
 
 export default function Home() {
-  const [loading, setLoading] = useState<boolean>(false);
-  const [isStreaming, setIsStreaming] = useState<boolean>(false);
-  const [streamInterrupted, setStreamInterrupted] = useState<boolean>(false);
-  const [error, setError] = useState<string | null>(null);
-  const [currentResult, setCurrentResult] = useState<QueryResponse | null>(null);
-  const [currentQuestion, setCurrentQuestion] = useState<string>("");
   const [health, setHealth] = useState<HealthStatus | null>(null);
-  const [healthLoading, setHealthLoading] = useState<boolean>(true);
   const [healthError, setHealthError] = useState<string | null>(null);
-  const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
-  const [history, setHistory] = useState<
-    Array<{ question: string; result: QueryResponse; timestamp: string }>
-  >([]);
+  const [checking, setChecking] = useState(true);
+  const [documents, setDocuments] = useState<DocumentRecord[]>([]);
+  const [documentsLoading, setDocumentsLoading] = useState(false);
+  const [documentsError, setDocumentsError] = useState<string | null>(null);
+  const [uploads, setUploads] = useState<UploadItem[]>([]);
+  const [turns, setTurns] = useState<ConversationTurn[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
-  const abortControllerRef = useRef<AbortController | null>(null);
-  const currentResultRef = useRef<QueryResponse | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const threadRef = useRef<HTMLDivElement>(null);
+  const followThreadRef = useRef(true);
+  const composerRef = useRef<QueryInputHandle>(null);
 
-  // Periodically check backend health
+  // -- backend status & documents ------------------------------------------
+  const refreshDocuments = useCallback(async () => {
+    setDocumentsLoading(true);
+    try {
+      const data = await listDocuments();
+      setDocuments(data.documents);
+      setDocumentsError(null);
+    } catch (error) {
+      setDocumentsError(error instanceof Error ? error.message : "Couldn't load documents.");
+    } finally {
+      setDocumentsLoading(false);
+    }
+  }, []);
+
   const refreshHealth = useCallback(async () => {
-    setHealthLoading(true);
-    setHealthError(null);
+    setChecking(true);
     try {
       const data = await checkHealth();
       setHealth(data);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Backend unavailable";
-      setHealthError(msg);
+      setHealthError(null);
+      return data;
+    } catch (error) {
       setHealth(null);
+      setHealthError(error instanceof Error ? error.message : "API unreachable.");
+      return null;
     } finally {
-      setHealthLoading(false);
+      setChecking(false);
     }
   }, []);
 
+  const knowledgeBaseReady = Boolean(health?.knowledge_base?.ready);
+  const connected = Boolean(health) && !healthError;
+
   useEffect(() => {
-    refreshHealth();
-    const interval = setInterval(refreshHealth, 30000);
-    return () => clearInterval(interval);
+    let cancelled = false;
+    let timer: number | undefined;
+    const tick = async () => {
+      const data = await refreshHealth();
+      if (cancelled) return;
+      const ready = Boolean(data?.knowledge_base?.ready) || (data !== null && !data.knowledge_base);
+      timer = window.setTimeout(tick, ready ? SLOW_POLL_MS : FAST_POLL_MS);
+    };
+    tick();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [refreshHealth]);
 
-  // Clean up any in-flight stream on unmount
+  // Load the document list whenever the knowledge base becomes reachable/ready.
   useEffect(() => {
-    return () => {
-      if (abortControllerRef.current) {
-        abortControllerRef.current.abort();
-      }
-    };
-  }, []);
+    if (connected) refreshDocuments();
+  }, [connected, knowledgeBaseReady, refreshDocuments]);
 
-  // Stop active stream upon user action
-  const handleStopStream = () => {
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-      abortControllerRef.current = null;
+  // -- uploads -------------------------------------------------------------
+  const updateUpload = (id: string, patch: Partial<UploadItem>) =>
+    setUploads((items) => items.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+
+  const handleFiles = useCallback(
+    async (files: File[]) => {
+      const queued = files.map((file) => {
+        const extension = extensionOf(file.name);
+        let message: string | undefined;
+        if (!SUPPORTED_EXTENSIONS.includes(extension)) message = "Unsupported type — use PDF, .md or .txt";
+        else if (file.size > MAX_UPLOAD_MB * 1024 * 1024) message = `Larger than ${MAX_UPLOAD_MB} MB`;
+        else if (file.size === 0) message = "The file is empty";
+        return { file, item: { id: newId(), name: file.name, state: message ? "error" : "queued", message } as UploadItem };
+      });
+      setUploads((items) => [...queued.map((entry) => entry.item), ...items]);
+
+      for (const { file, item } of queued) {
+        if (item.state === "error") continue;
+        updateUpload(item.id, { state: "uploading" });
+        try {
+          const result = await uploadDocument(file);
+          const chunks = result.summary.chunks;
+          if (result.status === "duplicate") updateUpload(item.id, { state: "duplicate", message: "Already indexed — skipped" });
+          else if (result.status === "updated") updateUpload(item.id, { state: "updated", message: `Replaced older version · ${chunks} chunks` });
+          else updateUpload(item.id, { state: "indexed", message: `Indexed · ${chunks} chunks` });
+          window.setTimeout(() => setUploads((items) => items.filter((entry) => entry.id !== item.id)), 8000);
+        } catch (error) {
+          updateUpload(item.id, { state: "error", message: error instanceof Error ? error.message : "Upload failed" });
+        }
+      }
+      await Promise.all([refreshDocuments(), refreshHealth()]);
+    },
+    [refreshDocuments, refreshHealth]
+  );
+
+  const openFilePicker = () => fileInputRef.current?.click();
+
+  const removeDocument = async (doc: DocumentRecord) => {
+    try {
+      await deleteDocument(doc.doc_id);
+    } catch (error) {
+      setUploads((items) => [
+        { id: newId(), name: doc.filename, state: "error", message: error instanceof Error ? error.message : "Couldn't remove" },
+        ...items,
+      ]);
     }
-    setIsStreaming(false);
-    setLoading(false);
-    setStreamInterrupted(true);
-    setError("The answer stopped streaming because it was cancelled.");
+    await Promise.all([refreshDocuments(), refreshHealth()]);
   };
 
-  // Handle progressive streaming question submission
-  const handleAskQuestion = async (question: string) => {
-    // Abort any existing stream
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-    }
-    const abortController = new AbortController();
-    abortControllerRef.current = abortController;
+  // -- questions -----------------------------------------------------------
+  const updateTurn = (id: string, change: (turn: ConversationTurn) => Partial<ConversationTurn>) =>
+    setTurns((all) => all.map((turn) => (turn.id === id ? { ...turn, ...change(turn) } : turn)));
 
-    setLoading(true);
-    setIsStreaming(true);
-    setStreamInterrupted(false);
-    setError(null);
-    setCurrentQuestion(question);
-
-    // Initial placeholder response for immediate visual feedback
-    const initialResponse: QueryResponse = {
-      answer: "",
-      sources: [],
-      status: "streaming",
-      metadata: {},
-    };
-    currentResultRef.current = initialResponse;
-    setCurrentResult(initialResponse);
+  const ask = useCallback(async (question: string) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const id = newId();
+    followThreadRef.current = true;
+    setBusy(true);
+    setSidebarOpen(false);
+    setTurns((all) => [
+      ...all,
+      { id, question, askedAt: new Date(), answer: "", sources: [], metadata: {}, state: "pending" },
+    ]);
 
     try {
       await streamAnswer(
         question,
         {
-          onCitations: (sources) => {
-            currentResultRef.current = {
-              ...(currentResultRef.current || initialResponse),
+          onCitations: (sources, status, metadata) =>
+            updateTurn(id, () => ({
               sources,
-            };
-            setCurrentResult(currentResultRef.current);
-            setLoading(false);
-          },
-          onToken: (token) => {
-            currentResultRef.current = {
-              ...(currentResultRef.current || initialResponse),
-              answer: (currentResultRef.current?.answer || "") + token,
-            };
-            setCurrentResult(currentResultRef.current);
-            setLoading(false);
-          },
-          onStatus: (status) => {
-            currentResultRef.current = {
-              ...(currentResultRef.current || initialResponse),
-              status,
-            };
-            setCurrentResult(currentResultRef.current);
-          },
-          onMetadata: (metadata) => {
-            currentResultRef.current = {
-              ...(currentResultRef.current || initialResponse),
-              metadata: {
-                ...(currentResultRef.current?.metadata || {}),
-                ...metadata,
-              },
-            };
-            setCurrentResult(currentResultRef.current);
-          },
-          onError: (errMsg) => {
-            setError(errMsg);
-            setStreamInterrupted(true);
-            setIsStreaming(false);
-            setLoading(false);
-          },
-          onDone: () => {
-            setIsStreaming(false);
-            setLoading(false);
-            const latest = currentResultRef.current;
-            if (latest && (latest.answer || latest.status === "refused_weak_context")) {
-              setHistory((prev) => {
-                // Deduplicate: remove any previous entry with the identical question
-                const remaining = prev.filter(
-                  (item) => item.question.trim().toLowerCase() !== question.trim().toLowerCase()
-                );
-                return [
-                  {
-                    question: question.trim(),
-                    result: latest,
-                    timestamp: new Date().toLocaleTimeString(),
-                  },
-                  ...remaining.slice(0, 9),
-                ];
-              });
-            }
-          },
+              metadata: metadata || {},
+              state: status === "refused_weak_context" ? "refused" : "streaming",
+            })),
+          onToken: (token) => updateTurn(id, (turn) => ({ answer: turn.answer + token })),
+          onError: (message) => updateTurn(id, () => ({ state: "error", error: message })),
+          onDone: () => updateTurn(id, (turn) => ({ state: turn.state === "refused" ? "refused" : "answered" })),
         },
-        getApiBaseUrl(),
-        abortController.signal
+        controller.signal
       );
-    } catch (err: unknown) {
-      if (abortController.signal.aborted) {
-        setStreamInterrupted(true);
-        setError("The answer stopped streaming because it was cancelled.");
+    } catch (error) {
+      if (controller.signal.aborted) {
+        updateTurn(id, (turn) => ({ state: turn.state === "refused" ? "refused" : "stopped" }));
       } else {
-        const msg =
-          err instanceof Error
-            ? err.message
-            : "The answer stopped streaming. Please try again.";
-        setError(msg);
-        setStreamInterrupted(true);
+        updateTurn(id, () => ({
+          state: "error",
+          error: error instanceof Error ? error.message : "The answer couldn't be completed.",
+        }));
       }
     } finally {
-      setIsStreaming(false);
-      setLoading(false);
-      abortControllerRef.current = null;
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setBusy(false);
+      }
     }
+  }, []);
+
+  const stop = () => abortRef.current?.abort();
+
+  const newConversation = () => {
+    abortRef.current?.abort();
+    setTurns([]);
+    composerRef.current?.focus();
   };
 
+  useEffect(() => () => abortRef.current?.abort(), []);
+
+  // Keep the newest answer in view while it streams, unless the reader scrolled up.
+  useEffect(() => {
+    const thread = threadRef.current;
+    if (thread && followThreadRef.current) thread.scrollTop = thread.scrollHeight;
+  }, [turns]);
+
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    const onKey = (event: KeyboardEvent) => event.key === "Escape" && setSidebarOpen(false);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [sidebarOpen]);
+
+  const kbStats = health?.knowledge_base;
+
   return (
-    <div className="app-container">
-      <Header
-        health={health}
-        healthLoading={healthLoading}
-        healthError={healthError}
-        onOpenSettings={() => setIsSettingsOpen(true)}
-        onRefreshHealth={refreshHealth}
+    <div className="app">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept={SUPPORTED_EXTENSIONS.join(",")}
+        multiple
+        hidden
+        onChange={(event) => {
+          const files = Array.from(event.target.files || []);
+          event.target.value = "";
+          if (files.length) handleFiles(files);
+        }}
       />
 
-      <div className="content-grid">
-        {/* Left Column: Query Workspace */}
-        <div className="workspace-card">
-          <QueryInput
-            onAsk={handleAskQuestion}
-            loading={loading || isStreaming}
-          />
+      <Sidebar
+        open={sidebarOpen}
+        onClose={() => setSidebarOpen(false)}
+        health={health}
+        documents={documents}
+        documentsLoading={documentsLoading}
+        documentsError={connected ? documentsError : null}
+        uploads={uploads}
+        onPickFiles={openFilePicker}
+        onDropFiles={handleFiles}
+        onDismissUpload={(id) => setUploads((items) => items.filter((item) => item.id !== id))}
+        onRemoveDocument={removeDocument}
+        onOpenSettings={() => setSettingsOpen(true)}
+      />
+      {sidebarOpen && <div className="sidebar-scrim" onClick={() => setSidebarOpen(false)} aria-hidden="true" />}
 
-          {/* Initial Loading Indicator (Before first stream event) */}
-          {loading && !currentResult?.answer && (!currentResult?.sources || currentResult.sources.length === 0) && (
-            <div className="loading-box" role="status" aria-live="polite">
-              <div className="spinner" />
-              <div className="loading-text">
-                <strong>Retrieving evidence & preparing stream...</strong>
-                <span className="loading-subtext">
-                  Scanning vector index, checking relevance thresholds, and preparing progressive tokens.
-                </span>
-              </div>
-            </div>
-          )}
+      <main className="main">
+        <Header
+          health={health}
+          healthError={healthError}
+          checking={checking}
+          documentCount={documents.length}
+          hasConversation={turns.length > 0}
+          onOpenSidebar={() => setSidebarOpen(true)}
+          onRetryConnection={refreshHealth}
+          onNewConversation={newConversation}
+        />
 
-          {/* Error Banner */}
-          {error && (
-            <div className="error-banner" role="alert">
-              <div className="error-content">
-                <span className="error-icon">⚠️</span>
-                <div>
-                  <div className="error-title">Streaming Interruption / Error</div>
-                  <div className="error-message">{error}</div>
-                </div>
-              </div>
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={() => currentQuestion && handleAskQuestion(currentQuestion)}
-                style={{ fontSize: "0.78rem", padding: "6px 12px" }}
-              >
-                Retry
-              </button>
-            </div>
-          )}
-
-          {/* Progressive Grounded Answer & Citations Display */}
-          {currentResult && (currentResult.answer || (currentResult.sources && currentResult.sources.length > 0) || isStreaming) && (
-            <div style={{ marginTop: 8 }}>
-              <div
-                style={{
-                  fontSize: "0.85rem",
-                  color: "var(--text-muted)",
-                  marginBottom: 8,
-                }}
-              >
-                Inquiry: <strong style={{ color: "var(--text-primary)" }}>&ldquo;{currentQuestion}&rdquo;</strong>
-              </div>
-              <AnswerCard
-                result={currentResult}
-                isStreaming={isStreaming}
-                isInterrupted={streamInterrupted}
-                onRetry={() => currentQuestion && handleAskQuestion(currentQuestion)}
-                onStop={handleStopStream}
+        <div
+          className="thread"
+          ref={threadRef}
+          onScroll={(event) => {
+            const el = event.currentTarget;
+            followThreadRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 160;
+          }}
+        >
+          <div className="thread-inner">
+            {turns.length === 0 ? (
+              <EmptyState
+                documentCount={documents.length}
+                chunkCount={kbStats?.chunks ?? 0}
+                connected={connected}
+                onAsk={ask}
+                onAddDocuments={openFilePicker}
               />
-            </div>
-          )}
+            ) : (
+              turns.map((turn, index) => (
+                <AnswerCard
+                  key={turn.id}
+                  turn={turn}
+                  isLatest={index === turns.length - 1}
+                  onAskAgain={ask}
+                  onStop={stop}
+                  onAddDocuments={openFilePicker}
+                />
+              ))
+            )}
+          </div>
         </div>
 
-        {/* Right Column: Knowledge Expansion & Telemetry */}
-        <aside className="sidebar">
-          {/* Document Upload Widget */}
-          <DocumentUploadWidget
-            onUploadSuccess={() => {
-              refreshHealth();
-            }}
-          />
-
-          {/* Query Session History */}
-          {history.length > 0 && (
-            <div className="widget-card">
-              <h3 style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span>
-                  <span>🕒 Recent Inquiries</span>{" "}
-                  <span
-                    style={{
-                      fontSize: "0.72rem",
-                      color: "var(--text-muted)",
-                      fontWeight: "normal",
-                    }}
-                  >
-                    ({history.length})
-                  </span>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setHistory([])}
-                  style={{
-                    background: "transparent",
-                    border: "none",
-                    color: "var(--text-muted)",
-                    fontSize: "0.72rem",
-                    cursor: "pointer",
-                    padding: "2px 6px",
-                    borderRadius: "var(--radius-sm)",
-                    transition: "color 0.2s ease",
-                  }}
-                  onMouseEnter={(e) => (e.currentTarget.style.color = "var(--danger-text, #f87171)")}
-                  onMouseLeave={(e) => (e.currentTarget.style.color = "var(--text-muted)")}
-                  title="Clear inquiry history"
-                >
-                  Clear
-                </button>
-              </h3>
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                {history.map((item, idx) => (
-                  <button
-                    key={idx}
-                    type="button"
-                    onClick={() => {
-                      setCurrentQuestion(item.question);
-                      setCurrentResult(item.result);
-                      setError(null);
-                      setStreamInterrupted(false);
-                      setIsStreaming(false);
-                    }}
-                    style={{
-                      background: "rgba(15, 23, 42, 0.4)",
-                      border: "1px solid var(--border-subtle)",
-                      borderRadius: "var(--radius-sm)",
-                      padding: "8px 10px",
-                      textAlign: "left",
-                      color: "var(--text-secondary)",
-                      cursor: "pointer",
-                      fontSize: "0.78rem",
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 4,
-                      transition: "all 0.2s ease",
-                    }}
-                  >
-                    <div
-                      style={{
-                        color: "var(--text-primary)",
-                        fontWeight: 600,
-                        whiteSpace: "nowrap",
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                      }}
-                    >
-                      {item.question}
-                    </div>
-                    <div
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        fontSize: "0.7rem",
-                        color: "var(--text-muted)",
-                      }}
-                    >
-                      <span>
-                        {item.result.status === "answered" ? "✓ Grounded" : "⚠️ Refused"}
-                      </span>
-                      <span>{item.timestamp}</span>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* System Telemetry */}
-          <div className="widget-card">
-            <h3>
-              <span>📊 RAG System Diagnostics</span>
-            </h3>
-            <div>
-              <div className="telemetry-row">
-                <span>Streaming API</span>
-                <span className="telemetry-value" style={{ color: "#38bdf8" }}>
-                  POST /query/stream (SSE)
-                </span>
-              </div>
-              <div className="telemetry-row">
-                <span>API Endpoint</span>
-                <span className="telemetry-value">
-                  {typeof window !== "undefined"
-                    ? getApiBaseUrl().replace(/^https?:\/\//, "")
-                    : "localhost:8001"}
-                </span>
-              </div>
-              <div className="telemetry-row">
-                <span>Guardrail Status</span>
-                <span className="telemetry-value" style={{ color: "#34d399" }}>
-                  Active (Min Score 0.72)
-                </span>
-              </div>
-              <div className="telemetry-row">
-                <span>Citation Verification</span>
-                <span className="telemetry-value" style={{ color: "#38bdf8" }}>
-                  Direct Source Text Inspection
-                </span>
-              </div>
-              <div className="telemetry-row">
-                <span>Vector Index</span>
-                <span className="telemetry-value">ChromaDB / In-Memory</span>
-              </div>
-            </div>
-          </div>
-        </aside>
-      </div>
+        <div className="composer-dock">
+          <QueryInput ref={composerRef} onAsk={ask} onStop={stop} busy={busy} hasDocuments={documents.length > 0} />
+        </div>
+      </main>
 
       <SettingsModal
-        isOpen={isSettingsOpen}
-        onClose={() => setIsSettingsOpen(false)}
+        isOpen={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
         onConfigSaved={() => {
           refreshHealth();
+          refreshDocuments();
         }}
       />
     </div>

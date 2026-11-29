@@ -71,3 +71,20 @@
 [2026-10-23 15:19:12] [ERROR] Configuration Error: API_KEY is not configured or still set to the placeholder. Please configure 'API_KEY' in your .env file (copy from .env.example) with a valid OpenAI-compatible API key.
 [2026-10-23 15:36:57] [INFO] Initializing FieldSure AI Prompt Comparison Runner...
 [2026-10-23 15:36:57] [ERROR] Configuration Error: API_KEY is not configured or still set to the placeholder. Please configure 'API_KEY' in your .env file (copy from .env.example) with a valid OpenAI-compatible API key.
+[2026-11-29 13:43:25] [INFO] Initializing FieldSure AI Prompt Comparison Runner...
+[2026-11-29 13:43:25] [INFO] Target Model: gemini-1.5-flash | Endpoint: https://generativelanguage.googleapis.com/v1beta/openai | Key: AQ....35qQ
+[2026-11-29 13:43:25] [INFO] Evaluating Query [Q1_IN_SCOPE_TRIAGE]: Standard In-Scope Community Health Triage Query
+[2026-11-29 13:43:26] [ERROR] LLM Execution failure during prompt comparison: Endpoint or model not found (HTTP 404): Check API_BASE_URL ('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions') and CHAT_MODEL ('gemini-1.5-flash'). Provider message: [{
+  "error": {
+    "code": 404,
+    "message": "models/gemini-1.5-flash is not found for API version v1main, or is not supported for generateContent. Call ModelService.ListModels to see the list of available models and their supported methods.",
+    "status": "NOT_FOUND"
+  }
+}
+]
+[2026-11-29 14:01:14] [INFO] Initializing FieldSure AI Prompt Comparison Runner...
+[2026-11-29 14:01:14] [ERROR] Configuration Error: API_KEY is not configured or still set to the placeholder. Please configure 'API_KEY' in your .env file (copy from .env.example) with a valid OpenAI-compatible API key.
+[2026-11-29 14:30:10] [INFO] Initializing FieldSure AI Prompt Comparison Runner...
+[2026-11-29 14:30:10] [ERROR] Configuration Error: API_KEY is not configured or still set to the placeholder. Please configure 'API_KEY' in your .env file (copy from .env.example) with a valid OpenAI-compatible API key.
+[2026-11-29 14:33:49] [INFO] Initializing FieldSure AI Prompt Comparison Runner...
+[2026-11-29 14:33:49] [ERROR] Configuration Error: API_KEY is not configured or still set to the placeholder. Please configure 'API_KEY' in your .env file (copy from .env.example) with a valid OpenAI-compatible API key.

@@ -1,119 +1,86 @@
 "use client";
 
-import React, { useState } from "react";
+import React from "react";
 import { SourceCitation } from "../types/rag";
+import { PassageText } from "./PassageText";
 
 interface SourcesListProps {
+  turnId: string;
   sources: SourceCitation[];
+  openSources: number[];
+  onToggle: (index: number) => void;
 }
 
-export function SourcesList({ sources }: SourcesListProps) {
-  const [allOpen, setAllOpen] = useState<boolean | null>(null);
+function pageLabel(source: SourceCitation): string | null {
+  if (!source.page_start) return null;
+  if (source.page_end && source.page_end !== source.page_start) return `pages ${source.page_start}–${source.page_end}`;
+  return `page ${source.page_start}`;
+}
 
-  if (!sources || sources.length === 0) {
-    return (
-      <div className="no-sources-box" role="status">
-        ℹ️ No sources cited. This indicates either a safe refusal due to insufficient context or an ungrounded response.
-      </div>
-    );
-  }
+function formatScore(value: number | null | undefined): string | null {
+  return typeof value === "number" ? value.toFixed(2) : null;
+}
 
-  const toggleAll = () => {
-    setAllOpen((prev) => (prev === true ? false : true));
-  };
+export function sourceElementId(turnId: string, index: number): string {
+  return `${turnId}-source-${index}`;
+}
+
+export function SourcesList({ turnId, sources, openSources, onToggle }: SourcesListProps) {
+  if (!sources.length) return null;
 
   return (
-    <section aria-label="Sources" className="sources-section">
-      <div className="sources-header">
-        <h3>
-          <span>📚 Cited Evidence & Sources</span>
-          <span className="sources-count-badge">
-            {sources.length} {sources.length === 1 ? "source" : "sources"}
-          </span>
-        </h3>
-        <button
-          type="button"
-          className="btn-toggle-all"
-          onClick={toggleAll}
-          title={allOpen ? "Collapse all source chunks" : "Expand all source chunks"}
-        >
-          {allOpen ? "Collapse All" : "Expand All"}
-        </button>
-      </div>
-
-      <div className="sources-list-container">
-        {sources.map((source, index) => {
-          const marker = source.label || `[${index + 1}]`;
-          const docName = source.document || source.source || "Official Guidance Document";
-          const chunkId = source.chunk_id || null;
-          const scorePercent =
-            source.score !== null && source.score !== undefined
-              ? Math.round(source.score * 100)
-              : null;
-          const sourceId = source.id || `source-${index + 1}`;
+    <section className="sources" aria-label="Sources">
+      <h3 className="eyebrow">Sources</h3>
+      <ol className="source-list">
+        {sources.map((source, position) => {
+          const index = position + 1;
+          const open = openSources.includes(index);
+          const title = source.title || source.document || source.source;
+          const meta = [source.section, pageLabel(source), source.filename].filter(Boolean).join(" · ");
+          const score = formatScore(source.score);
+          const semantic = formatScore(source.semantic_score);
+          const keyword = formatScore(source.keyword_score);
+          const panelId = `${sourceElementId(turnId, index)}-passage`;
 
           return (
-            <details
-              key={sourceId}
-              className="citation-details"
-              open={allOpen !== null ? allOpen : undefined}
-            >
-              <summary className="citation-summary">
-                <div className="summary-left">
-                  <span className="citation-marker">{marker}</span>
-                  <span className="citation-document" title={docName}>
-                    📄 {docName}
+            <li key={source.chunk_id || index} id={sourceElementId(turnId, index)} className={`source${open ? " is-open" : ""}`}>
+              <button
+                type="button"
+                className="source-head"
+                onClick={() => onToggle(index)}
+                aria-expanded={open}
+                aria-controls={panelId}
+              >
+                <span className="source-num">{index}</span>
+                <span className="source-main">
+                  <span className="source-title">{title}</span>
+                  {meta && <span className="source-meta">{meta}</span>}
+                </span>
+                {score && (
+                  <span className="source-score" title="Hybrid relevance score (semantic + keyword)">
+                    {score}
                   </span>
-                  {chunkId && (
-                    <span className="citation-chunk-badge" title={`Chunk ID: ${chunkId}`}>
-                      {chunkId}
-                    </span>
+                )}
+              </button>
+              {open && (
+                <div className="source-body" id={panelId}>
+                  {source.text ? (
+                    <PassageText text={source.text} highlights={source.highlights} />
+                  ) : (
+                    <p className="passage passage-missing">The API did not return the passage text for this source.</p>
                   )}
-                  {source.section && (
-                    <span className="citation-section-badge" title={`Section: ${source.section}`}>
-                      § {source.section}
-                    </span>
-                  )}
+                  <p className="source-foot">
+                    {source.chunk_id && <span className="mono">{source.chunk_id}</span>}
+                    {semantic && <span>semantic {semantic}</span>}
+                    {keyword && <span>keyword {keyword}</span>}
+                    {source.highlights && source.highlights.length > 0 && <span>highlighted text is quoted in the answer</span>}
+                  </p>
                 </div>
-
-                <div className="summary-right">
-                  {scorePercent !== null && (
-                    <span className="source-score" title="Cosine similarity match score">
-                      {scorePercent}% match
-                    </span>
-                  )}
-                  <span className="expand-indicator" aria-hidden="true">
-                    ▾
-                  </span>
-                </div>
-              </summary>
-
-              <div className="citation-body">
-                <div className="citation-text-header">
-                  <span className="citation-text-title">Retrieved Source Passage:</span>
-                  {source.text && (
-                    <button
-                      type="button"
-                      className="copy-source-btn"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        navigator.clipboard.writeText(source.text || "");
-                      }}
-                      title="Copy cited source text"
-                    >
-                      📋 Copy Text
-                    </button>
-                  )}
-                </div>
-
-                <p className="citation-text">
-                  {source.text || "No detailed passage text was returned with this source record."}
-                </p>
-              </div>
-            </details>
+              )}
+            </li>
           );
         })}
-      </div>
+      </ol>
     </section>
   );
 }

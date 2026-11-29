@@ -369,10 +369,11 @@ def generate_answer(
             {"role": "system", "content": sys_prompt},
             {"role": "user", "content": prompt},
         ]
+        # The client is bound to its configured chat model; create_chat_completion
+        # has no per-call ``model`` argument (passing one raised a TypeError).
         result: ChatCompletionResult = client.create_chat_completion(
             messages=messages,
             temperature=0.1,
-            model=model,
         )
         return result.content
 
