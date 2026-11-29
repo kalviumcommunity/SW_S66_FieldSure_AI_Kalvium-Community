@@ -1,71 +1,73 @@
 "use client";
 
+/** Top bar: documents toggle (small screens), connection status and conversation reset. */
+
 import React from "react";
 import { HealthStatus } from "../types/rag";
+import { MenuIcon } from "./Icons";
 
 interface HeaderProps {
   health: HealthStatus | null;
-  healthLoading: boolean;
   healthError: string | null;
-  onOpenSettings: () => void;
-  onRefreshHealth: () => void;
+  checking: boolean;
+  documentCount: number;
+  hasConversation: boolean;
+  onOpenSidebar: () => void;
+  onRetryConnection: () => void;
+  onNewConversation: () => void;
+}
+
+function connection(health: HealthStatus | null, healthError: string | null, checking: boolean) {
+  if (healthError) return { tone: "offline", label: "API unreachable" };
+  if (!health) return { tone: "checking", label: checking ? "Connecting…" : "Not connected" };
+  const kb = health.knowledge_base;
+  if (kb && !kb.ready) return kb.error ? { tone: "offline", label: "Knowledge base unavailable" } : { tone: "checking", label: "Loading search model…" };
+  return { tone: "online", label: "Connected" };
 }
 
 export function Header({
   health,
-  healthLoading,
   healthError,
-  onOpenSettings,
-  onRefreshHealth,
+  checking,
+  documentCount,
+  hasConversation,
+  onOpenSidebar,
+  onRetryConnection,
+  onNewConversation,
 }: HeaderProps) {
-  let statusClass = "checking";
-  let statusText = "Checking API...";
-
-  if (healthLoading) {
-    statusClass = "checking";
-    statusText = "Checking...";
-  } else if (health && health.status === "healthy") {
-    statusClass = "online";
-    statusText = `Backend Online (${health.latency_ms ?? 0}ms)`;
-  } else if (healthError) {
-    statusClass = "offline";
-    statusText = "Backend Offline";
-  }
+  const status = connection(health, healthError, checking);
+  const kb = healthError ? null : health?.knowledge_base;
 
   return (
-    <header className="app-header">
-      <div className="brand-section">
-        <div className="brand-logo" aria-label="FieldSure AI Logo">
-          FS
-        </div>
-        <div className="brand-text">
-          <h1>FieldSure AI</h1>
-          <div className="brand-subtitle">
-            Grounded Public Health Assistant & RAG Query Inspector
-          </div>
-        </div>
+    <header className="topbar">
+      <button type="button" className="btn btn-quiet menu-button" onClick={onOpenSidebar}>
+        <MenuIcon size={16} />
+        Documents{documentCount > 0 ? ` (${documentCount})` : ""}
+      </button>
+
+      {kb?.ready && (
+        <p className="topbar-summary">
+          {documentCount} {documentCount === 1 ? "document" : "documents"} · {kb.chunks} chunks indexed
+        </p>
+      )}
+
+      <div className="topbar-status">
+        <span className={`status-dot is-${status.tone}`} aria-hidden="true" />
+        <span className="status-label" title={healthError || health?.knowledge_base?.error || undefined}>
+          {status.label}
+        </span>
+        {status.tone === "offline" && (
+          <button type="button" className="link-button" onClick={onRetryConnection}>
+            Retry
+          </button>
+        )}
       </div>
 
-      <div className="header-status">
-        <button
-          className="status-badge"
-          onClick={onRefreshHealth}
-          title="Click to re-check API health"
-          type="button"
-        >
-          <span className={`status-dot ${statusClass}`} />
-          <span>{statusText}</span>
+      {hasConversation && (
+        <button type="button" className="btn btn-quiet" onClick={onNewConversation}>
+          New conversation
         </button>
-
-        <button
-          className="settings-btn"
-          onClick={onOpenSettings}
-          title="Configure API Connection"
-          type="button"
-        >
-          ⚙️ Settings
-        </button>
-      </div>
+      )}
     </header>
   );
 }

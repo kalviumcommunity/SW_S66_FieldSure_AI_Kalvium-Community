@@ -1,126 +1,94 @@
 "use client";
 
-import React, { useState } from "react";
+/** Question composer: auto-growing textarea, Enter to send, Shift+Enter for a new line. */
+
+import React, { forwardRef, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import { SendIcon, StopIcon } from "./Icons";
+
+const MAX_LENGTH = 1000;
+
+export interface QueryInputHandle {
+  focus: () => void;
+}
 
 interface QueryInputProps {
   onAsk: (question: string) => void;
-  loading: boolean;
+  onStop: () => void;
+  busy: boolean;
+  hasDocuments: boolean;
 }
 
-const SAMPLE_QUESTIONS = [
-  "What evidence is required for project submission?",
-  "What are the core immunization guidelines?",
-  "What is the recommended dosage for pediatric malaria treatment?",
-  "Can you prescribe medications outside the approved formulary?",
-];
-
-export function QueryInput({ onAsk, loading }: QueryInputProps) {
+export const QueryInput = forwardRef<QueryInputHandle, QueryInputProps>(function QueryInput(
+  { onAsk, onStop, busy, hasDocuments },
+  ref
+) {
   const [question, setQuestion] = useState("");
-
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const trimmed = question.trim();
-  const charCount = question.length;
-  const isValid = trimmed.length >= 3 && trimmed.length <= 1000;
+  const tooLong = question.length > MAX_LENGTH;
+  const canSend = trimmed.length >= 3 && !tooLong && !busy;
 
-  let counterClass = "char-counter";
-  if (charCount > 900 && charCount <= 1000) {
-    counterClass = "char-counter limit-near";
-  } else if (charCount > 1000) {
-    counterClass = "char-counter limit-exceeded";
-  }
+  useImperativeHandle(ref, () => ({ focus: () => textareaRef.current?.focus() }));
 
-  const handleSubmit = (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (!isValid || loading) return;
+  useLayoutEffect(() => {
+    const element = textareaRef.current;
+    if (!element) return;
+    element.style.height = "auto";
+    element.style.height = `${Math.min(element.scrollHeight, 180)}px`;
+  }, [question]);
+
+  const submit = () => {
+    if (!canSend) return;
     onAsk(trimmed);
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      handleSubmit();
-    }
-  };
-
-  const handleSelectSample = (sample: string) => {
-    setQuestion(sample);
-  };
-
-  const handleClear = () => {
     setQuestion("");
   };
 
   return (
-    <div className="query-box">
-      <div className="query-label">
-        <span>Clinical or Operational Inquiry</span>
-        <span className={counterClass}>
-          {charCount} / 1000 chars {charCount > 0 && charCount < 3 && "(min 3)"}
+    <form
+      className="composer"
+      onSubmit={(event) => {
+        event.preventDefault();
+        submit();
+      }}
+    >
+      <label htmlFor="question" className="visually-hidden">
+        Ask a question about the indexed documents
+      </label>
+      <textarea
+        id="question"
+        ref={textareaRef}
+        value={question}
+        rows={1}
+        maxLength={MAX_LENGTH + 200}
+        placeholder={hasDocuments ? "Ask about the indexed documents…" : "Add documents first, then ask a question…"}
+        onChange={(event) => setQuestion(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            submit();
+          }
+        }}
+      />
+      <div className="composer-bar">
+        <span className={`composer-hint${tooLong ? " is-error" : ""}`}>
+          {tooLong
+            ? `${question.length} / ${MAX_LENGTH} characters — shorten the question to send it`
+            : question.length > 800
+              ? `${question.length} / ${MAX_LENGTH} characters`
+              : "Enter to send · Shift + Enter for a new line"}
         </span>
+        {busy ? (
+          <button type="button" className="btn btn-quiet composer-button" onClick={onStop}>
+            <StopIcon size={15} />
+            Stop
+          </button>
+        ) : (
+          <button type="submit" className="btn btn-primary composer-button" disabled={!canSend}>
+            Ask
+            <SendIcon size={15} />
+          </button>
+        )}
       </div>
-
-      <form onSubmit={handleSubmit} className="input-container">
-        <textarea
-          className="query-textarea"
-          value={question}
-          onChange={(e) => setQuestion(e.target.value)}
-          onKeyDown={handleKeyDown}
-          placeholder="Ask a question about clinical guidelines, submission evidence, or malaria protocols... (Press Enter to submit)"
-          disabled={loading}
-          rows={3}
-        />
-
-        <div className="input-actions">
-          <div className="input-tips">
-            Press <kbd>Enter</kbd> to submit, <kbd>Shift + Enter</kbd> for newline
-          </div>
-
-          <div className="button-group">
-            {question && (
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={handleClear}
-                disabled={loading}
-              >
-                Clear
-              </button>
-            )}
-
-            <button
-              type="submit"
-              className="btn-primary"
-              disabled={!isValid || loading}
-            >
-              {loading ? (
-                <>
-                  <span className="spinner" style={{ width: 14, height: 14, borderWidth: 2 }} />
-                  Processing Query...
-                </>
-              ) : (
-                <>Ask Assistant →</>
-              )}
-            </button>
-          </div>
-        </div>
-      </form>
-
-      <div className="samples-wrapper">
-        <div className="samples-title">Quick Test Prompts</div>
-        <div className="samples-list">
-          {SAMPLE_QUESTIONS.map((q, idx) => (
-            <button
-              key={idx}
-              type="button"
-              className="sample-pill"
-              onClick={() => handleSelectSample(q)}
-              disabled={loading}
-              title={q}
-            >
-              {q}
-            </button>
-          ))}
-        </div>
-      </div>
-    </div>
+    </form>
   );
-}
+});

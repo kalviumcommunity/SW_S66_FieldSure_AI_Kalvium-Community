@@ -1003,3 +1003,28 @@
   - Live browser subagent verified progressive streaming, citation details expansion, source text inspection, and out-of-domain safe refusal streaming at `http://localhost:3000`.
   - Artifacts exported to `outputs/streaming_interaction_sample.json` and `outputs/streaming_interaction_sample.md`.
 
+
+---
+
+### Viva Readiness: Persistent Knowledge Base, Answer Quality, Demo Assets & UI Redesign
+- **Status**: `Completed`
+- **Objective**: Make the application demo-ready: wire a persistent vector-backed knowledge base into the production API, fix ingestion bugs, improve answer grounding/citations/refusals, add verified demo documents and a viva script, and redesign the UI.
+- **Files**:
+  - New: `src/server.py`, `src/knowledge_base.py`, `src/answer_synthesis.py`, `src/embedding_backend.py`, `src/text_structure.py`, `src/lexical.py`, `prompts/system_prompt_grounded_rag.txt`, `scripts/build_demo_documents.py`, `demo-documents/`, `DEMO_GUIDE.md`, `tests/conftest.py`, `tests/test_knowledge_base.py`, `tests/test_answer_synthesis.py`, `tests/test_server_api.py`, `tests/test_text_structure.py`, frontend components `Sidebar`, `DocumentLibrary`, `EmptyState`, `AnswerText`, `PassageText`, `Icons`.
+  - Modified: `src/backend_api.py`, `src/document_upload.py`, `src/rag_pipeline.py`, `src/vector_store.py`, `.env.example`, `Readme.md`, all existing frontend components, `frontend/src/app/*`, `frontend/src/lib/api.ts`, `frontend/src/types/rag.ts`.
+- **Implementation Subtasks**:
+  1. [x] Fix `token_chunks` (wrong splitter arguments silently fell back to paragraph splitting and fake "Section N" labels); keep real section headings in upload metadata.
+  2. [x] Fix `rag_pipeline.generate_answer` passing an unsupported `model=` argument to the LLM client.
+  3. [x] Make the test suite hermetic (`tests/conftest.py`): no real `.env`, credentials or `uploads/` writes during tests.
+  4. [x] Persistent knowledge base: originals + manifest + ChromaDB index, SHA-256 duplicate detection, same-name replacement, delete, auto re-index on start-up.
+  5. [x] PDF structure restoration (headings, bullets, wrapped lines, page furniture, page ranges per chunk).
+  6. [x] Local semantic embeddings (all-MiniLM-L6-v2 via ChromaDB's ONNX runtime) with automatic lexical fallback; hybrid semantic + IDF keyword retrieval.
+  7. [x] Guardrails: evidence threshold (0.42), relative citation cutoff, unknown named-term refusal, empty-knowledge-base refusal.
+  8. [x] Extractive cited answers with exact-span highlights; optional LLM mode with grounding prompt, citation sanitising and fallback.
+  9. [x] API: `GET/DELETE /documents`, knowledge-base status in `/health`, non-blocking upload/query (thread pool), safe CORS.
+  10. [x] UI redesign: navy document library, Q&A transcript, citation chips, highlighted passages, upload queue, refusal/error/empty/loading states, responsive drawer.
+  11. [x] Five verified demo PDFs (WHO/CDC summaries + one labelled synthetic) and `DEMO_GUIDE.md` with 15 verified questions.
+- **Verification Evidence**:
+  - `uv run pytest`: 528 passed (482 pre-existing + 46 new), 0 failed.
+  - Frontend: `npx tsc --noEmit` and `npm run lint` clean; `next build` compiled and prerendered `/` (the command then exits non-zero on a Next.js security advisory for 16.4.3).
+  - In-process end-to-end run of `src.server:app` (TestClient, real MiniLM model): 5 PDFs indexed (59 chunks), duplicate skipped, 11/11 answerable demo questions answered with correct section/page citations, 4/4 insufficient/out-of-scope questions refused, delete/re-add verified.

@@ -1,7 +1,10 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
-import { getApiBaseUrl, setApiBaseUrl, DEFAULT_API_URL, checkHealth } from "../lib/api";
+/** Dialog for pointing the UI at a different FieldSure API URL. */
+
+import React, { useEffect, useRef, useState } from "react";
+import { DEFAULT_API_URL, checkHealth, getApiBaseUrl, setApiBaseUrl } from "../lib/api";
+import { CloseIcon } from "./Icons";
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -10,111 +13,87 @@ interface SettingsModalProps {
 }
 
 export function SettingsModal({ isOpen, onClose, onConfigSaved }: SettingsModalProps) {
-  const [url, setUrl] = useState(DEFAULT_API_URL);
-  const [testResult, setTestResult] = useState<string | null>(null);
+  // Mounting the dialog only while open gives it fresh state every time it opens.
+  if (!isOpen) return null;
+  return <SettingsDialog onClose={onClose} onConfigSaved={onConfigSaved} />;
+}
+
+function SettingsDialog({ onClose, onConfigSaved }: Omit<SettingsModalProps, "isOpen">) {
+  const [url, setUrl] = useState(() => getApiBaseUrl());
+  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [testing, setTesting] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (isOpen) {
-      setUrl(getApiBaseUrl());
-      setTestResult(null);
-    }
-  }, [isOpen]);
+    inputRef.current?.focus();
+    const onKey = (event: KeyboardEvent) => event.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
 
-  if (!isOpen) return null;
-
-  const handleTest = async () => {
+  const testConnection = async () => {
     setTesting(true);
-    setTestResult(null);
+    setResult(null);
     try {
-      const res = await checkHealth(url);
-      setTestResult(`✓ Connected to ${res.service} v${res.version} (${res.latency_ms}ms)`);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Connection failed";
-      setTestResult(`✗ Error: ${msg}`);
+      const health = await checkHealth(url.trim().replace(/\/+$/, ""));
+      const kb = health.knowledge_base;
+      const detail = kb ? `${kb.documents} documents indexed` : "legacy API without document management";
+      setResult({ ok: true, text: `Connected in ${health.latency_ms} ms — ${detail}.` });
+    } catch (error) {
+      setResult({ ok: false, text: error instanceof Error ? error.message : "Connection failed." });
     } finally {
       setTesting(false);
     }
   };
 
-  const handleSave = () => {
-    setApiBaseUrl(url);
-    onConfigSaved();
-    onClose();
-  };
-
-  const handleReset = () => {
-    setUrl(DEFAULT_API_URL);
-    setApiBaseUrl(DEFAULT_API_URL);
-    setTestResult(null);
-  };
-
   return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div className="modal-content" onClick={(e) => e.stopPropagation()}>
-        <div className="modal-header">
-          <h3>⚙️ Backend Connection Settings</h3>
-          <button className="close-btn" onClick={onClose} type="button">
-            ✕
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal" role="dialog" aria-modal="true" aria-labelledby="settings-title" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <h2 id="settings-title">Connection settings</h2>
+          <button type="button" className="icon-button" onClick={onClose} aria-label="Close settings">
+            <CloseIcon size={16} />
           </button>
         </div>
-
-        <div className="modal-body">
-          <div className="modal-field">
-            <label htmlFor="api-url-input">RAG Backend API URL</label>
-            <input
-              id="api-url-input"
-              className="modal-input"
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              placeholder="http://localhost:8001"
-            />
-            <span style={{ fontSize: "0.74rem", color: "var(--text-muted)" }}>
-              The FastAPI endpoint handling <code>/query</code>, <code>/documents</code>, and <code>/health</code>.
-            </span>
-          </div>
-
-          {testResult && (
-            <div
-              style={{
-                fontSize: "0.8rem",
-                padding: "8px 12px",
-                borderRadius: "var(--radius-sm)",
-                background: testResult.startsWith("✓")
-                  ? "var(--accent-emerald-subtle)"
-                  : "var(--accent-rose-subtle)",
-                color: testResult.startsWith("✓") ? "#6ee7b7" : "#fda4af",
-              }}
-            >
-              {testResult}
-            </div>
-          )}
-        </div>
-
-        <div className="modal-footer">
+        <label htmlFor="api-url" className="field-label">
+          FieldSure API address
+        </label>
+        <input
+          id="api-url"
+          ref={inputRef}
+          className="field-input"
+          value={url}
+          onChange={(event) => setUrl(event.target.value)}
+          placeholder={DEFAULT_API_URL}
+          spellCheck={false}
+        />
+        <p className="field-help">The backend that serves /health, /documents and /query. Default: {DEFAULT_API_URL}</p>
+        {result && <p className={`field-result${result.ok ? " is-ok" : " is-error"}`}>{result.text}</p>}
+        <div className="modal-actions">
           <button
             type="button"
-            className="btn-secondary"
-            onClick={handleTest}
-            disabled={testing}
+            className="link-button"
+            onClick={() => {
+              setUrl(DEFAULT_API_URL);
+              setResult(null);
+            }}
           >
-            {testing ? "Testing..." : "Test Connection"}
+            Use default
           </button>
-
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={handleReset}
-          >
-            Reset Default
+          <span className="modal-spacer" />
+          <button type="button" className="btn btn-secondary" onClick={testConnection} disabled={testing}>
+            {testing ? "Testing…" : "Test connection"}
           </button>
-
           <button
             type="button"
-            className="btn-primary"
-            onClick={handleSave}
+            className="btn btn-primary"
+            onClick={() => {
+              setApiBaseUrl(url);
+              onConfigSaved();
+              onClose();
+            }}
           >
-            Save & Apply
+            Save
           </button>
         </div>
       </div>

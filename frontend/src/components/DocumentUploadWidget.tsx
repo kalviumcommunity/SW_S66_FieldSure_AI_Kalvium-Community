@@ -1,124 +1,83 @@
 "use client";
 
-import React, { useRef, useState } from "react";
-import { uploadDocument } from "../lib/api";
-import { UploadResponse } from "../types/rag";
+/** Drop zone + per-file upload queue for adding documents to the knowledge base. */
 
-interface DocumentUploadWidgetProps {
-  onUploadSuccess?: (res: UploadResponse) => void;
+import React, { useState } from "react";
+import { MAX_UPLOAD_MB } from "../lib/api";
+import { CloseIcon, UploadIcon } from "./Icons";
+
+export type UploadState = "queued" | "uploading" | "indexed" | "updated" | "duplicate" | "error";
+
+export interface UploadItem {
+  id: string;
+  name: string;
+  state: UploadState;
+  message?: string;
 }
 
-export function DocumentUploadWidget({ onUploadSuccess }: DocumentUploadWidgetProps) {
-  const [uploading, setUploading] = useState(false);
-  const [statusMessage, setStatusMessage] = useState<{
-    type: "success" | "error" | "info";
-    text: string;
-  } | null>(null);
-  const [isDragging, setIsDragging] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+interface DocumentUploadWidgetProps {
+  uploads: UploadItem[];
+  onPickFiles: () => void;
+  onDropFiles: (files: File[]) => void;
+  onDismiss: (id: string) => void;
+}
 
-  const handleFile = async (file: File) => {
-    const validExtensions = [".txt", ".md", ".pdf"];
-    const ext = "." + file.name.split(".").pop()?.toLowerCase();
-    if (!validExtensions.includes(ext)) {
-      setStatusMessage({
-        type: "error",
-        text: `Unsupported file type "${ext}". Supported formats: .txt, .md, .pdf`,
-      });
-      return;
-    }
+const STATE_LABEL: Record<UploadState, string> = {
+  queued: "Waiting",
+  uploading: "Reading and indexing…",
+  indexed: "Indexed",
+  updated: "Updated",
+  duplicate: "Already indexed",
+  error: "Not indexed",
+};
 
-    setUploading(true);
-    setStatusMessage({
-      type: "info",
-      text: `Ingesting, chunking, and embedding "${file.name}"...`,
-    });
-
-    try {
-      const response = await uploadDocument(file);
-      setStatusMessage({
-        type: "success",
-        text: `Indexed "${response.filename}": ${response.summary.chunks} chunks (${response.summary.indexed} vectors added). Immediately searchable!`,
-      });
-      if (onUploadSuccess) {
-        onUploadSuccess(response);
-      }
-    } catch (error: unknown) {
-      const msg = error instanceof Error ? error.message : "Upload failed";
-      setStatusMessage({
-        type: "error",
-        text: msg,
-      });
-    } finally {
-      setUploading(false);
-      if (fileInputRef.current) {
-        fileInputRef.current.value = "";
-      }
-    }
-  };
-
-  const handleDrop = (e: React.DragEvent) => {
-    e.preventDefault();
-    setIsDragging(false);
-    if (uploading) return;
-    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      handleFile(e.dataTransfer.files[0]);
-    }
-  };
-
-  const handleDragOver = (e: React.DragEvent) => {
-    e.preventDefault();
-    if (!uploading) setIsDragging(true);
-  };
-
-  const handleDragLeave = (e: React.DragEvent) => {
-    e.preventDefault();
-    setIsDragging(false);
-  };
+export function DocumentUploadWidget({ uploads, onPickFiles, onDropFiles, onDismiss }: DocumentUploadWidgetProps) {
+  const [dragging, setDragging] = useState(false);
 
   return (
-    <div className="widget-card">
-      <h3>
-        <span>📁 Knowledge Expansion</span>
-      </h3>
-      <p style={{ fontSize: "0.8rem", color: "var(--text-secondary)", lineHeight: 1.4 }}>
-        Upload clinical protocols or guidelines to index them at runtime without restarting the server.
-      </p>
-
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept=".txt,.md,.pdf"
-        style={{ display: "none" }}
-        onChange={(e) => {
-          if (e.target.files && e.target.files.length > 0) {
-            handleFile(e.target.files[0]);
-          }
+    <div className="upload">
+      <button
+        type="button"
+        className={`dropzone${dragging ? " is-dragging" : ""}`}
+        onClick={onPickFiles}
+        onDragOver={(event) => {
+          event.preventDefault();
+          setDragging(true);
         }}
-        disabled={uploading}
-      />
-
-      <div
-        className={`upload-dropzone ${isDragging ? "dragging" : ""}`}
-        onClick={() => fileInputRef.current?.click()}
-        onDrop={handleDrop}
-        onDragOver={handleDragOver}
-        onDragLeave={handleDragLeave}
-        role="button"
-        tabIndex={0}
-        aria-label="Upload document dropzone"
+        onDragLeave={() => setDragging(false)}
+        onDrop={(event) => {
+          event.preventDefault();
+          setDragging(false);
+          const files = Array.from(event.dataTransfer.files || []);
+          if (files.length) onDropFiles(files);
+        }}
       >
-        <span className="upload-icon">📄</span>
-        <span className="upload-prompt">
-          {uploading ? "Indexing document..." : "Click or drag document here"}
+        <UploadIcon size={17} />
+        <span className="dropzone-text">
+          <span className="dropzone-title">Add documents</span>
+          <span className="dropzone-sub">PDF, Markdown or text · up to {MAX_UPLOAD_MB} MB</span>
         </span>
-        <span className="upload-formats">Supported: PDF, Markdown (.md), Text (.txt)</span>
-      </div>
+      </button>
 
-      {statusMessage && (
-        <div className={`upload-status-box ${statusMessage.type === "info" ? "uploading" : statusMessage.type}`}>
-          {statusMessage.text}
-        </div>
+      {uploads.length > 0 && (
+        <ul className="upload-queue" aria-live="polite">
+          {uploads.map((item) => (
+            <li key={item.id} className={`upload-item is-${item.state}`}>
+              <span className="upload-name" title={item.name}>
+                {item.name}
+              </span>
+              <span className="upload-state">
+                {item.state === "uploading" && <span className="spinner" aria-hidden="true" />}
+                {item.message || STATE_LABEL[item.state]}
+              </span>
+              {item.state !== "uploading" && item.state !== "queued" && (
+                <button type="button" className="icon-button" onClick={() => onDismiss(item.id)} aria-label={`Dismiss ${item.name}`}>
+                  <CloseIcon size={13} />
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
       )}
     </div>
   );

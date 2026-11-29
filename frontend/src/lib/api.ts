@@ -1,13 +1,16 @@
 /**
- * FieldSure AI — RAG API Client
+ * FieldSure AI — API client for the FastAPI backend.
  *
- * Provides typed functions to communicate with the FastAPI backend:
- * - askQuestion: POST /query
- * - checkHealth: GET /health
- * - uploadDocument: POST /documents
+ *   GET    /health            service + knowledge-base status
+ *   GET    /documents         indexed documents
+ *   POST   /documents         upload + index a document
+ *   DELETE /documents/{id}    remove a document
+ *   POST   /query             grounded answer (JSON)
+ *   POST   /query/stream      grounded answer (server-sent events)
  */
 
 import {
+  DocumentListResponse,
   HealthStatus,
   QueryMetadata,
   QueryResponse,
@@ -16,15 +19,26 @@ import {
   UploadResponse,
 } from "../types/rag";
 
-export const DEFAULT_API_URL =
-  process.env.NEXT_PUBLIC_RAG_API_URL || "http://localhost:8001";
+export const DEFAULT_API_URL = process.env.NEXT_PUBLIC_RAG_API_URL || "http://localhost:8001";
+const STORAGE_KEY = "fieldsure_api_url";
 
-/**
- * Retrieve the active API base URL (checks localStorage if customized).
- */
+export const SUPPORTED_EXTENSIONS = [".pdf", ".md", ".txt"];
+export const MAX_UPLOAD_MB = 25;
+
+/** Error raised for any failed API call, with a message safe to show in the UI. */
+export class ApiError extends Error {
+  status?: number;
+
+  constructor(message: string, status?: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
 export function getApiBaseUrl(): string {
   if (typeof window !== "undefined") {
-    const saved = localStorage.getItem("fieldsure_api_url");
+    const saved = window.localStorage.getItem(STORAGE_KEY);
     if (saved && saved.trim()) {
       return saved.trim().replace(/\/+$/, "");
     }
@@ -32,303 +46,177 @@ export function getApiBaseUrl(): string {
   return DEFAULT_API_URL.replace(/\/+$/, "");
 }
 
-/**
- * Save custom API base URL to localStorage.
- */
 export function setApiBaseUrl(url: string): void {
-  if (typeof window !== "undefined") {
-    localStorage.setItem("fieldsure_api_url", url.trim().replace(/\/+$/, ""));
+  if (typeof window === "undefined") return;
+  const cleaned = url.trim().replace(/\/+$/, "");
+  if (!cleaned || cleaned === DEFAULT_API_URL.replace(/\/+$/, "")) {
+    window.localStorage.removeItem(STORAGE_KEY);
+  } else {
+    window.localStorage.setItem(STORAGE_KEY, cleaned);
   }
 }
 
-/**
- * Query the backend RAG pipeline.
- *
- * @param question Clinical or operational question to ask.
- * @param baseUrl Optional override for API base URL.
- * @returns Grounded answer response with sources and status.
- */
-export async function askQuestion(
-  question: string,
-  baseUrl: string = getApiBaseUrl()
-): Promise<QueryResponse> {
-  const trimmed = question.trim();
-  if (trimmed.length < 3) {
-    throw new Error("Question must be at least 3 characters long.");
-  }
-  if (trimmed.length > 1000) {
-    throw new Error("Question exceeds maximum length of 1000 characters.");
-  }
+function unreachable(baseUrl: string): ApiError {
+  return new ApiError(
+    `Can't reach the FieldSure API at ${baseUrl}. Check that the backend is running (uv run uvicorn src.server:app --port 8001).`
+  );
+}
 
-  const endpoint = `${baseUrl}/query`;
-  const startTime = Date.now();
-
+async function readErrorDetail(response: Response, fallback: string): Promise<string> {
   try {
-    const response = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ question: trimmed }),
-    });
-
-    const elapsed = Date.now() - startTime;
-
-    if (!response.ok) {
-      let errorDetail = `RAG API request failed with status ${response.status}`;
-      try {
-        const errorJson = await response.json();
-        if (errorJson.detail) {
-          if (Array.isArray(errorJson.detail)) {
-            errorDetail = errorJson.detail.map((d: { msg?: string }) => d.msg || "").join(", ");
-          } else {
-            errorDetail = String(errorJson.detail);
-          }
-        }
-      } catch {
-        // Fall back to HTTP status message
-      }
-      throw new Error(errorDetail);
+    const body = await response.json();
+    if (Array.isArray(body.detail)) {
+      return body.detail.map((item: { msg?: string }) => item.msg || "").filter(Boolean).join(", ") || fallback;
     }
-
-    const data: QueryResponse = await response.json();
-
-    // Augment metadata with client-measured latency
-    return {
-      ...data,
-      metadata: {
-        ...(data.metadata || {}),
-        latency_ms: elapsed,
-      },
-    };
-  } catch (error: unknown) {
-    if (error instanceof TypeError && error.message.includes("fetch")) {
-      throw new Error(
-        `Unable to reach RAG backend at ${baseUrl}. Ensure the FastAPI server is running (e.g. uvicorn src.backend_api:app --port 8000).`
-      );
-    }
-    throw error;
+    if (body.detail) return String(body.detail);
+  } catch {
+    // Non-JSON error body: fall back to the generic message.
   }
+  return fallback;
+}
+
+async function request(path: string, init: RequestInit, baseUrl: string): Promise<Response> {
+  try {
+    return await fetch(`${baseUrl}${path}`, init);
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") throw error;
+    throw unreachable(baseUrl);
+  }
+}
+
+function validateQuestion(question: string): string {
+  const trimmed = question.trim();
+  if (trimmed.length < 3) throw new ApiError("Questions need at least 3 characters.");
+  if (trimmed.length > 1000) throw new ApiError("Questions can be at most 1,000 characters.");
+  return trimmed;
+}
+
+export async function checkHealth(baseUrl: string = getApiBaseUrl()): Promise<HealthStatus> {
+  const started = performance.now();
+  const response = await request("/health", { headers: { Accept: "application/json" }, cache: "no-store" }, baseUrl);
+  if (!response.ok) throw new ApiError(`Health check failed (HTTP ${response.status}).`, response.status);
+  const data: HealthStatus = await response.json();
+  return { ...data, latency_ms: Math.round(performance.now() - started) };
+}
+
+export async function listDocuments(baseUrl: string = getApiBaseUrl()): Promise<DocumentListResponse> {
+  const response = await request("/documents", { headers: { Accept: "application/json" }, cache: "no-store" }, baseUrl);
+  if (response.status === 404 || response.status === 405) {
+    throw new ApiError(
+      "This API doesn't manage documents. Start the knowledge-base server: uv run uvicorn src.server:app --port 8001",
+      response.status
+    );
+  }
+  if (!response.ok) {
+    throw new ApiError(await readErrorDetail(response, `Couldn't load documents (HTTP ${response.status}).`), response.status);
+  }
+  return response.json();
+}
+
+export async function uploadDocument(file: File, baseUrl: string = getApiBaseUrl()): Promise<UploadResponse> {
+  const formData = new FormData();
+  formData.append("file", file);
+  const response = await request("/documents", { method: "POST", body: formData }, baseUrl);
+  if (!response.ok) {
+    throw new ApiError(await readErrorDetail(response, `Upload failed (HTTP ${response.status}).`), response.status);
+  }
+  return response.json();
+}
+
+export async function deleteDocument(docId: string, baseUrl: string = getApiBaseUrl()): Promise<void> {
+  const response = await request(`/documents/${encodeURIComponent(docId)}`, { method: "DELETE" }, baseUrl);
+  if (!response.ok) {
+    throw new ApiError(await readErrorDetail(response, `Couldn't remove the document (HTTP ${response.status}).`), response.status);
+  }
+}
+
+export async function askQuestion(question: string, baseUrl: string = getApiBaseUrl()): Promise<QueryResponse> {
+  const trimmed = validateQuestion(question);
+  const response = await request(
+    "/query",
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: trimmed }) },
+    baseUrl
+  );
+  if (!response.ok) {
+    throw new ApiError(await readErrorDetail(response, `The question failed (HTTP ${response.status}).`), response.status);
+  }
+  return response.json();
 }
 
 export interface StreamCallbacks {
+  onCitations?: (sources: SourceCitation[], status: string | undefined, metadata: QueryMetadata | undefined) => void;
   onToken?: (token: string) => void;
-  onCitations?: (sources: SourceCitation[]) => void;
-  onStatus?: (status: string) => void;
-  onMetadata?: (metadata: QueryMetadata) => void;
-  onError?: (error: string) => void;
+  onError?: (message: string) => void;
   onDone?: () => void;
 }
 
 /**
- * Stream an answer progressively from POST /query/stream.
- *
- * Emits progressive tokens and citations through callbacks.
- * Handles server-sent events, buffering, cancellations, and interruptions.
- *
- * @param question Clinical or operational question to ask.
- * @param callbacks Event handlers for tokens, citations, status, error, and completion.
- * @param baseUrl Optional override for API base URL.
- * @param signal Optional AbortSignal to cancel/stop the stream.
+ * Stream an answer from POST /query/stream (server-sent events).
+ * Resolves when the stream ends; rejects with an AbortError if `signal` aborts.
  */
 export async function streamAnswer(
   question: string,
   callbacks: StreamCallbacks,
-  baseUrl: string = getApiBaseUrl(),
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  baseUrl: string = getApiBaseUrl()
 ): Promise<void> {
-  const trimmed = question.trim();
-  if (trimmed.length < 3) {
-    throw new Error("Question must be at least 3 characters long.");
-  }
-  if (trimmed.length > 1000) {
-    throw new Error("Question exceeds maximum length of 1000 characters.");
-  }
-
-  const endpoint = `${baseUrl}/query/stream`;
-
-  try {
-    const response = await fetch(endpoint, {
+  const trimmed = validateQuestion(question);
+  const response = await request(
+    "/query/stream",
+    {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "text/event-stream",
-      },
+      headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
       body: JSON.stringify({ question: trimmed }),
       signal,
-    });
+    },
+    baseUrl
+  );
 
-    if (!response.ok || !response.body) {
-      let errorDetail = `Could not start the stream (HTTP ${response.status}).`;
-      try {
-        const errorJson = await response.json();
-        if (errorJson.detail) {
-          if (Array.isArray(errorJson.detail)) {
-            errorDetail = errorJson.detail
-              .map((d: { msg?: string }) => d.msg || "")
-              .join(", ");
-          } else {
-            errorDetail = String(errorJson.detail);
-          }
-        }
-      } catch {
-        // Fall back
-      }
-      throw new Error(errorDetail);
-    }
-
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    let doneEmitted = false;
-
-    const emitDone = () => {
-      if (!doneEmitted) {
-        doneEmitted = true;
-        callbacks.onDone?.();
-      }
-    };
-
-    try {
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split("\n");
-        // Keep the last partial line in buffer
-        buffer = lines.pop() || "";
-
-        for (const rawLine of lines) {
-          const line = rawLine.trim();
-          if (!line.startsWith("data: ")) continue;
-          const dataStr = line.slice(6).trim();
-          if (!dataStr) continue;
-
-          try {
-            const event: StreamEvent = JSON.parse(dataStr);
-
-            if (event.type === "token") {
-              callbacks.onToken?.(event.text);
-            } else if (event.type === "citations") {
-              const formattedSources: SourceCitation[] = (event.sources || []).map(
-                (src, idx) => ({
-                  id: src.id || `source-${idx + 1}`,
-                  label: src.label || `[${idx + 1}]`,
-                  source: src.source || src.document || `source-${idx + 1}`,
-                  document: src.document || src.source || "Unknown Document",
-                  chunk_id: src.chunk_id || null,
-                  section: src.section || null,
-                  score: typeof src.score === "number" ? src.score : null,
-                  text: src.text || "",
-                })
-              );
-              callbacks.onCitations?.(formattedSources);
-              if (event.status) {
-                callbacks.onStatus?.(event.status);
-              }
-              if (event.metadata) {
-                callbacks.onMetadata?.(event.metadata);
-              }
-            } else if (event.type === "error") {
-              callbacks.onError?.(event.message || "The answer stopped streaming. Please retry.");
-            } else if (event.type === "done") {
-              emitDone();
-            }
-          } catch (jsonErr) {
-            console.warn("Failed to parse SSE event:", dataStr, jsonErr);
-          }
-        }
-      }
-
-      // Check any remaining buffer
-      if (buffer.trim().startsWith("data: ")) {
-        try {
-          const event: StreamEvent = JSON.parse(buffer.trim().slice(6).trim());
-          if (event.type === "token") callbacks.onToken?.(event.text);
-          else if (event.type === "done") emitDone();
-        } catch {
-          // ignore
-        }
-      }
-
-      emitDone();
-    } finally {
-      reader.releaseLock();
-    }
-  } catch (error: unknown) {
-    if (signal?.aborted || (error instanceof Error && error.name === "AbortError")) {
-      throw new Error("Stream stopped by user.");
-    }
-    if (error instanceof TypeError && error.message.includes("fetch")) {
-      const connErr = `Unable to reach RAG backend at ${baseUrl}. Ensure the FastAPI server is running.`;
-      callbacks.onError?.(connErr);
-      throw new Error(connErr);
-    }
-    const errMsg = error instanceof Error ? error.message : "The answer stopped streaming. Please try again.";
-    callbacks.onError?.(errMsg);
-    throw error;
-  }
-}
-
-/**
- * Check backend readiness and liveness.
- *
- * @param baseUrl Optional override for API base URL.
- */
-export async function checkHealth(
-  baseUrl: string = getApiBaseUrl()
-): Promise<HealthStatus> {
-  const endpoint = `${baseUrl}/health`;
-  const startTime = Date.now();
-
-  const response = await fetch(endpoint, {
-    method: "GET",
-    headers: { Accept: "application/json" },
-    cache: "no-store",
-  });
-
-  const elapsed = Date.now() - startTime;
-
-  if (!response.ok) {
-    throw new Error(`Health check failed: HTTP ${response.status}`);
+  if (!response.ok || !response.body) {
+    throw new ApiError(await readErrorDetail(response, `The answer couldn't start (HTTP ${response.status}).`), response.status);
   }
 
-  const data: HealthStatus = await response.json();
-  return { ...data, latency_ms: elapsed };
-}
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let finished = false;
 
-/**
- * Upload and index a document at runtime.
- *
- * @param file Document file (.txt, .md, .pdf)
- * @param baseUrl Optional override for API base URL.
- */
-export async function uploadDocument(
-  file: File,
-  baseUrl: string = getApiBaseUrl()
-): Promise<UploadResponse> {
-  const endpoint = `${baseUrl}/documents`;
-  const formData = new FormData();
-  formData.append("file", file);
-
-  const response = await fetch(endpoint, {
-    method: "POST",
-    body: formData,
-  });
-
-  if (!response.ok) {
-    let errorDetail = `Document upload failed with status ${response.status}`;
+  const handle = (line: string) => {
+    if (!line.startsWith("data:")) return;
+    const payload = line.slice(5).trim();
+    if (!payload) return;
+    let event: StreamEvent;
     try {
-      const errorJson = await response.json();
-      if (errorJson.detail) {
-        errorDetail = String(errorJson.detail);
-      }
+      event = JSON.parse(payload);
     } catch {
-      // ignore
+      return; // ignore a malformed event rather than failing the whole answer
     }
-    throw new Error(errorDetail);
+    if (event.type === "citations") callbacks.onCitations?.(event.sources || [], event.status, event.metadata);
+    else if (event.type === "token") callbacks.onToken?.(event.text);
+    else if (event.type === "error") {
+      finished = true;
+      callbacks.onError?.(event.message || "The answer stopped before it finished. Ask again to retry.");
+    } else if (event.type === "done") {
+      finished = true;
+      callbacks.onDone?.();
+    }
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      lines.forEach((line) => handle(line.trim()));
+    }
+    if (buffer.trim()) handle(buffer.trim());
+  } finally {
+    reader.releaseLock();
   }
 
-  return response.json();
+  if (!finished) {
+    callbacks.onError?.("The connection closed before the answer finished. Ask again to retry.");
+  }
 }

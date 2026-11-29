@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass
 import json
 import logging
@@ -30,6 +31,7 @@ from fastapi import FastAPI, File, HTTPException, Request, Response, UploadFile,
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
+from starlette.concurrency import run_in_threadpool
 
 # Ensure repository root is on sys.path
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -54,7 +56,14 @@ from src.document_upload import (
     token_chunks,
     validate_upload,
 )
+from src.answer_synthesis import answer_mode, answer_question
 from src.grounded_generation import generate_grounded_answer
+from src.knowledge_base import (
+    DocumentNotFoundError,
+    DocumentProcessingError,
+    KnowledgeBase,
+    KnowledgeBaseError,
+)
 from src.guardrails import (
     DEFAULT_BENCHMARK_CHUNKS,
     DEFAULT_REFUSAL_MESSAGE,
@@ -220,6 +229,20 @@ class Source(BaseModel):
     source: str = Field(..., description="Source document filename or identifier.")
     chunk_id: Optional[str] = Field(default=None, description="Unique chunk identifier.")
     score: Optional[float] = Field(default=None, description="Retrieval similarity or relevance score.")
+    # Extended provenance (populated by the knowledge-base server; optional for legacy callers)
+    id: Optional[str] = Field(default=None, description="Stable source identifier within one answer.")
+    label: Optional[str] = Field(default=None, description="Citation marker used in the answer, e.g. '[1]'.")
+    document: Optional[str] = Field(default=None, description="Document title.")
+    title: Optional[str] = Field(default=None, description="Document title.")
+    filename: Optional[str] = Field(default=None, description="Uploaded file name.")
+    doc_id: Optional[str] = Field(default=None, description="Knowledge-base document ID.")
+    section: Optional[str] = Field(default=None, description="Section heading the passage belongs to.")
+    page_start: Optional[int] = Field(default=None, description="First PDF page of the passage.")
+    page_end: Optional[int] = Field(default=None, description="Last PDF page of the passage.")
+    semantic_score: Optional[float] = Field(default=None, description="Embedding cosine similarity.")
+    keyword_score: Optional[float] = Field(default=None, description="IDF-weighted keyword coverage.")
+    text: Optional[str] = Field(default=None, description="Retrieved passage text.")
+    highlights: Optional[List[str]] = Field(default=None, description="Exact spans quoted in the answer.")
 
 
 class QueryResponse(BaseModel):
@@ -237,6 +260,23 @@ class HealthResponse(BaseModel):
     status: str = "healthy"
     service: str = "FieldSure AI RAG Service"
     version: str = "0.1.0"
+    knowledge_base: Optional[Dict[str, Any]] = None
+    answer_mode: Optional[str] = None
+
+
+STREAM_TOKEN_DELAY = 0.012  # seconds between streamed words (readable progressive display)
+
+
+def _cors_origins() -> List[str]:
+    """Allowed browser origins (comma-separated CORS_ORIGINS, default: any)."""
+    raw = os.getenv("CORS_ORIGINS", "*")
+    origins = [origin.strip() for origin in raw.split(",") if origin.strip()]
+    return origins or ["*"]
+
+
+def _split_tokens(text: str) -> List[str]:
+    """Split text into word+whitespace tokens for progressive streaming."""
+    return re.findall(r"\S+\s*|\s+", text)
 
 
 # ---------------------------------------------------------------------------
@@ -367,13 +407,23 @@ def create_app(
     pipeline_fn: Optional[Callable[[str], Any]] = None,
     config: Optional[APIConfig] = None,
     stream_pipeline_fn: Optional[Callable[[str], Any]] = None,
+    knowledge_base: Optional[KnowledgeBase] = None,
 ) -> FastAPI:
-    """Create and configure a production FastAPI application for the RAG service.
+    """Create and configure a FastAPI application for the RAG service.
+
+    Two modes share one API contract:
+
+    * **Knowledge-base mode** (``knowledge_base`` given; used by ``src.server:app``):
+      documents persist on disk and in ChromaDB, retrieval is hybrid semantic +
+      keyword search, and ``GET/DELETE /documents`` manage the corpus.
+    * **Legacy mode** (no knowledge base): the original in-memory keyword
+      pipeline from Concepts 3.41–3.47, kept for the concept demos and tests.
 
     Args:
-        pipeline_fn: Optional callable for synchronous RAG answering.
+        pipeline_fn: Optional callable for synchronous RAG answering (legacy mode).
         config: Optional pre-loaded APIConfig.
-        stream_pipeline_fn: Optional callable for streaming RAG events.
+        stream_pipeline_fn: Optional callable for streaming RAG events (legacy mode).
+        knowledge_base: Optional persistent knowledge base (enables server mode).
 
     Returns:
         Configured FastAPI application instance.
@@ -396,6 +446,18 @@ def create_app(
 
     rag_pipeline = pipeline_fn or default_rag_pipeline
 
+    @asynccontextmanager
+    async def lifespan(app_instance: FastAPI) -> AsyncIterator[None]:
+        """Load the embedding model and reconcile the index before serving requests."""
+        kb_instance = getattr(app_instance.state, "knowledge_base", None)
+        if kb_instance is not None:
+            try:
+                await run_in_threadpool(kb_instance.initialize)
+            except KnowledgeBaseError as error:
+                # Keep serving: /health reports the problem and requests retry initialisation.
+                logger.error("Knowledge base unavailable at start-up: %s", error)
+        yield
+
     app = FastAPI(
         title="FieldSure AI — Backend API for RAG Service",
         description=(
@@ -406,6 +468,7 @@ def create_app(
         version="0.1.0",
         docs_url="/docs",
         redoc_url="/redoc",
+        lifespan=lifespan,
     )
 
     # Attach config, pipeline callable, and runtime index registry to app.state
@@ -414,15 +477,23 @@ def create_app(
     app.state.stream_pipeline_fn = stream_pipeline_fn
     app.state.runtime_chunks = []
     app.state.upload_dir = UPLOAD_DIR
+    app.state.knowledge_base = knowledge_base
 
-    # Enable CORS for frontend integration
+    # Enable CORS for frontend integration. No cookies/credentials are used, so
+    # credentials stay disabled (a wildcard origin with credentials is unsafe).
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
+        allow_origins=_cors_origins(),
+        allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    def _kb_unavailable(error: Exception) -> HTTPException:
+        return HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"The knowledge base is not available: {error}",
+        )
 
     @app.get("/", tags=["Root"])
     def root() -> Dict[str, Any]:
@@ -435,6 +506,8 @@ def create_app(
                 "query": "POST /query",
                 "query_stream": "POST /query/stream",
                 "documents": "POST /documents",
+                "list_documents": "GET /documents",
+                "delete_document": "DELETE /documents/{doc_id}",
                 "health": "GET /health",
                 "config": "GET /config",
                 "docs": "GET /docs",
@@ -443,11 +516,71 @@ def create_app(
 
     @app.get("/health", response_model=HealthResponse, tags=["Health"])
     def health_check() -> HealthResponse:
-        """Readiness and liveness probe endpoint."""
+        """Readiness and liveness probe endpoint (includes knowledge-base status in server mode)."""
+        kb_instance: Optional[KnowledgeBase] = app.state.knowledge_base
         return HealthResponse(
             status="healthy",
             service="FieldSure AI RAG Service",
             version="0.1.0",
+            knowledge_base=kb_instance.stats() if kb_instance is not None else None,
+            answer_mode=answer_mode() if kb_instance is not None else None,
+        )
+
+    if knowledge_base is not None:
+
+        @app.get("/documents", tags=["Document Ingestion"], summary="List indexed documents")
+        async def list_documents_endpoint() -> Dict[str, Any]:
+            """Return every indexed document with chunk/page counts, newest first."""
+            kb_instance: KnowledgeBase = app.state.knowledge_base
+            try:
+                documents = await run_in_threadpool(kb_instance.list_documents)
+            except KnowledgeBaseError as error:
+                raise _kb_unavailable(error)
+            return {
+                "documents": [document.to_dict() for document in documents],
+                "knowledge_base": kb_instance.stats(),
+            }
+
+        @app.delete("/documents/{doc_id}", tags=["Document Ingestion"], summary="Remove a document")
+        async def delete_document_endpoint(doc_id: str) -> Dict[str, Any]:
+            """Delete a document, its stored file and all of its indexed chunks."""
+            kb_instance: KnowledgeBase = app.state.knowledge_base
+            try:
+                record = await run_in_threadpool(kb_instance.remove_document, doc_id)
+            except DocumentNotFoundError as error:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error))
+            except KnowledgeBaseError as error:
+                raise _kb_unavailable(error)
+            return {"status": "deleted", "document": record.to_dict(), "knowledge_base": kb_instance.stats()}
+
+    async def _upload_to_knowledge_base(kb_instance: KnowledgeBase, file: UploadFile) -> UploadResponse:
+        validate_upload(file)  # 400 missing name, 415 unsupported type
+        content = await file.read()
+        if not content:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="File is empty")
+        if len(content) > MAX_UPLOAD_SIZE:
+            raise HTTPException(
+                status_code=getattr(status, "HTTP_413_CONTENT_TOO_LARGE", 413),
+                detail=f"File exceeds size limit of {MAX_UPLOAD_SIZE // (1024 * 1024)} MB",
+            )
+        try:
+            result = await run_in_threadpool(kb_instance.add_document, file.filename or "", content)
+        except DocumentProcessingError as error:
+            raise HTTPException(status_code=getattr(status, "HTTP_422_UNPROCESSABLE_CONTENT", 422), detail=str(error))
+        except KnowledgeBaseError as error:
+            raise _kb_unavailable(error)
+
+        record = result.document
+        return UploadResponse(
+            status=result.status,
+            filename=record.filename,
+            summary=UploadSummary(
+                document=record.filename,
+                chunks=record.chunks,
+                indexed=0 if result.status == "duplicate" else record.chunks,
+            ),
+            message=result.message,
+            document=record.to_dict(),
         )
 
     @app.get("/config", tags=["Configuration"])
@@ -459,6 +592,7 @@ def create_app(
     @app.post(
         "/documents",
         response_model=UploadResponse,
+        response_model_exclude_none=True,
         status_code=status.HTTP_200_OK,
         tags=["Document Ingestion"],
         summary="Upload and index a document at runtime",
@@ -466,6 +600,19 @@ def create_app(
     )
     async def upload_document_endpoint(file: UploadFile = File(...)) -> UploadResponse:
         """Store and index a document at runtime, making it immediately searchable."""
+        kb_instance: Optional[KnowledgeBase] = app.state.knowledge_base
+        if kb_instance is not None:
+            try:
+                return await _upload_to_knowledge_base(kb_instance, file)
+            except HTTPException:
+                raise
+            except Exception as error:
+                logger.error("Document indexing failed: %s", error, exc_info=True)
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Document indexing failed",
+                )
+
         try:
             target_upload_dir = getattr(app.state, "upload_dir", UPLOAD_DIR)
             path = await store_upload(file, upload_dir=target_upload_dir)
@@ -510,6 +657,25 @@ def create_app(
     )
     def query_rag_endpoint(request: QueryRequest) -> QueryResponse:
         """Execute RAG query against guarded pipeline and return structured JSON."""
+        kb_instance: Optional[KnowledgeBase] = app.state.knowledge_base
+        if kb_instance is not None:
+            try:
+                result = answer_question(kb_instance, request.question)
+            except KnowledgeBaseError as error:
+                raise _kb_unavailable(error)
+            except Exception as error:
+                logger.error("RAG pipeline unexpected execution error: %s", error, exc_info=True)
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="RAG service failed",
+                )
+            return QueryResponse(
+                answer=result["answer"],
+                sources=[Source(**source) for source in result["sources"]],
+                status=result["status"],
+                metadata={**result["metadata"], "total_sources": len(result["sources"])},
+            )
+
         current_pipeline = getattr(app.state, "pipeline_fn", rag_pipeline)
 
         try:
@@ -583,7 +749,36 @@ def create_app(
     )
     async def query_rag_stream_endpoint(request: QueryRequest) -> StreamingResponse:
         """Stream RAG response events as Server-Sent Events (SSE)."""
+        async def knowledge_base_events(kb_instance: KnowledgeBase):
+            try:
+                result = await run_in_threadpool(answer_question, kb_instance, request.question)
+            except KnowledgeBaseError as error:
+                logger.error("Knowledge base unavailable during streaming: %s", error)
+                yield f"data: {json.dumps({'type': 'error', 'message': f'The knowledge base is not available: {error}'})}\n\n"
+                return
+            except Exception as error:
+                logger.error("The answer stopped streaming: %s", error, exc_info=True)
+                yield f"data: {json.dumps({'type': 'error', 'message': 'The answer stopped streaming. Please retry.'})}\n\n"
+                return
+
+            citations_event = {
+                "type": "citations",
+                "sources": result["sources"],
+                "status": result["status"],
+                "metadata": result["metadata"],
+            }
+            yield f"data: {json.dumps(citations_event)}\n\n"
+            for token in _split_tokens(result["answer"]):
+                yield f"data: {json.dumps({'type': 'token', 'text': token})}\n\n"
+                await asyncio.sleep(STREAM_TOKEN_DELAY)
+            yield f"data: {json.dumps({'type': 'done'})}\n\n"
+
         async def events():
+            kb_instance: Optional[KnowledgeBase] = app.state.knowledge_base
+            if kb_instance is not None:
+                async for chunk in knowledge_base_events(kb_instance):
+                    yield chunk
+                return
             try:
                 runtime_chunks = getattr(app.state, "runtime_chunks", [])
                 combined_chunks = list(DEFAULT_BENCHMARK_CHUNKS) + list(runtime_chunks)
@@ -969,7 +1164,7 @@ def main() -> None:
         host = args.host or cfg.host
         port = args.port or cfg.port
         print(f"Starting FieldSure AI RAG Service API on http://{host}:{port} ...")
-        uvicorn.run("src.backend_api:app", host=host, port=port, reload=False)
+        uvicorn.run("src.server:app", host=host, port=port, reload=False)
     else:
         # Default action: run demo and export artifacts
         run_demo()

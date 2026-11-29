@@ -8,6 +8,7 @@
 ## 📌 Table of Contents
 
 - [Overview](#-overview)
+- [Quick Start: Run the App](#-quick-start-run-the-app)
 - [Workspace Layout](#-workspace-layout)
 - [System Architecture & Pipeline](#-system-architecture--pipeline)
 - [Setup & Installation](#-setup--installation)
@@ -32,6 +33,67 @@
 
 ---
 
+## ▶️ Quick Start: Run the App
+
+The production server is `src.server:app`: the FastAPI app from `src/backend_api.py`, wired to the persistent knowledge base in `src/knowledge_base.py`. No API key is needed in the default configuration: embeddings run locally (all-MiniLM-L6-v2 through ONNX Runtime, both already ChromaDB dependencies), and answers are extractive quotes with citations.
+
+**One-time setup** (needs internet once):
+
+```bash
+cd "/Users/shebin.cee/Kalvium/sem 5/Sprint/FieldSure-RAG"
+uv sync                                            # Python 3.10+ environment and dependencies (incl. pytest)
+cp -n .env.example .env                            # only if you don't already have a .env
+uv run python -m src.knowledge_base warmup         # downloads/loads the embedding model into data/models/
+cd frontend && npm install && cp -n .env.local.example .env.local && cd ..
+```
+
+**Terminal 1: backend API** (http://127.0.0.1:8001, interactive docs at `/docs`):
+
+```bash
+cd "/Users/shebin.cee/Kalvium/sem 5/Sprint/FieldSure-RAG"
+uv run uvicorn src.server:app --host 127.0.0.1 --port 8001
+```
+
+**Terminal 2: frontend** (http://localhost:3000):
+
+```bash
+cd "/Users/shebin.cee/Kalvium/sem 5/Sprint/FieldSure-RAG/frontend"
+npm run dev
+```
+
+Open **http://localhost:3000**, click **Add documents** and upload the PDFs in [`demo-documents/`](demo-documents/). Then follow [`DEMO_GUIDE.md`](DEMO_GUIDE.md).
+
+**Knowledge-base tools** (`python -m src.knowledge_base`):
+
+| Command | Purpose |
+| :--- | :--- |
+| `uv run python -m src.knowledge_base ingest demo-documents` | Pre-index documents from the terminal. Run it **before** starting the server, or restart the server afterwards. |
+| `uv run python -m src.knowledge_base list` | List indexed documents |
+| `uv run python -m src.knowledge_base search "warning signs of dengue"` | Show hybrid retrieval scores (semantic, keyword, combined) |
+| `uv run python -m src.knowledge_base ask "warning signs of dengue"` | Run the full pipeline in the terminal |
+| `uv run python -m src.knowledge_base reset --yes` | Delete all documents and the index (stop the server first) |
+
+**API endpoints** (server mode):
+
+| Method | Path | Description |
+| :--- | :--- | :--- |
+| `GET` | `/health` | Service status plus knowledge base (documents, chunks, embedding backend) and answer mode |
+| `GET` | `/documents` | List indexed documents |
+| `POST` | `/documents` | Upload and index a PDF, .md or .txt file. Returns `indexed`, `updated` or `duplicate`. |
+| `DELETE` | `/documents/{doc_id}` | Remove a document and its chunks |
+| `POST` | `/query` | Grounded answer with cited sources (JSON) |
+| `POST` | `/query/stream` | The same answer as server-sent events: `citations`, `token`…, `done` |
+
+**Automated tests:**
+
+```bash
+uv run pytest                                      # full suite
+uv run pytest tests/test_knowledge_base.py tests/test_answer_synthesis.py tests/test_server_api.py tests/test_text_structure.py
+cd frontend && npx tsc --noEmit && npm run lint    # frontend type check and lint
+```
+
+---
+
 ## 📂 Workspace Layout
 
 ```
@@ -42,6 +104,9 @@ SW_S66_FieldSure_AI_Kalvium-Community/
 ├── prompts/       # Prompt templates (system and user roles)
 ├── outputs/       # Generated results & tracked sample execution logs
 ├── frontend/      # Chat UI (streaming answers, citation panel)
+├── demo-documents/ # Five demo PDFs (+ Markdown sources) for the live demonstration
+├── scripts/       # One-off tooling (demo PDF builder)
+├── DEMO_GUIDE.md  # Viva demonstration script with verified questions and answers
 ├── .env.example   # Template for environment variables
 ├── pyproject.toml # Project configuration & dependencies
 ├── uv.lock        # Locked dependency tree
@@ -55,6 +120,9 @@ SW_S66_FieldSure_AI_Kalvium-Community/
 | `prompts/` | Prompt templates (system and user roles) |
 | `outputs/` | Generated results; sample logs are tracked |
 | `frontend/` | Chat UI (streaming answers, citation panel) |
+| `demo-documents/` | Demonstration documents to upload during a demo (see its README for sources) |
+| `data/knowledge_base/` | Runtime knowledge base: uploaded originals, manifest, ChromaDB index *(git-ignored)* |
+| `data/models/` | Cached local embedding model *(git-ignored)* |
 
 ---
 
@@ -119,6 +187,22 @@ cp .env.example .env
 | `EMBEDDING_MODEL` | Embedding model used for indexing and vector search |
 | `VECTOR_DB_URL` / `VECTOR_DB_PATH` | Vector database connection string or local storage path |
 | `VECTOR_DB_COLLECTION` | Name of the persistent ChromaDB collection |
+
+`API_KEY`, `CHAT_MODEL` and `EMBEDDING_MODEL` are used by the module scripts below and by the server's optional LLM mode. The knowledge-base server itself does not need them.
+
+### Optional Knowledge-Base Server Settings
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `EMBEDDING_BACKEND` | `local` | `local` uses all-MiniLM-L6-v2 for semantic search (runs on your machine, ~80 MB downloaded once). `hash` is an offline lexical fallback. If the local model can't load, the server falls back automatically. |
+| `ANSWER_MODE` | `extractive` | `extractive` quotes the documents verbatim (offline). `llm` generates the answer with `CHAT_MODEL` and falls back to extractive if the call fails. |
+| `RETRIEVAL_MIN_SCORE` | `0.42` | Evidence threshold. If the best chunk scores lower, the server gives a safe refusal. |
+| `KNOWLEDGE_BASE_DIR` | `data/knowledge_base` | Folder for uploaded originals, `manifest.json` and the ChromaDB index |
+| `KB_CHUNK_TOKENS` / `KB_CHUNK_OVERLAP` | `300` / `40` | Token-aware chunk size and overlap for uploaded documents |
+| `CORS_ORIGINS` | `*` | Comma-separated browser origins allowed to call the API |
+| `REQUEST_TIMEOUT` | `30` | Seconds to wait for the LLM in `llm` mode |
+
+> **LLM mode note:** the development `.env` pointed at `gemini-1.5-flash` and `text-embedding-004`. In testing, the `text-embedding-004` endpoint returned HTTP 404, and Google has retired the Gemini 1.5 models. Before setting `ANSWER_MODE=llm`, set `CHAT_MODEL` to a model your key can currently use (check Google AI Studio).
 
 ---
 
